@@ -1,0 +1,162 @@
+"""Default rules: turn TCGdex card JSON into the core's `Card` and `CardRules`. Both functions
+are pure (no I/O) so they can be tested with hand-built card JSON. Cards these defaults read
+wrongly are fixed in `overrides.py`."""
+
+import re
+
+from card_deck_tester.model import (AllMust, Card, CardRules, Condition, Cost, Limit, Provides, Requirement,
+                                    Route, Section, Selector, Want)
+
+TYPE_SYMBOL = {
+    "Grass": "G", "Fire": "R", "Water": "W", "Lightning": "L", "Psychic": "P",
+    "Fighting": "F", "Darkness": "D", "Metal": "M", "Fairy": "Y",
+}
+SYMBOL_TYPE = {v: k for k, v in TYPE_SYMBOL.items()}
+
+# "Team Rocket's Pokémon", "Ethan's Pokémon" - a capitalised owner name before "Pokémon"
+GROUP_REF = re.compile(r"((?:[A-Z][\w.\-é]*\s)*[A-Z][\w.\-é]*'s) Pok[ée]mon")
+NOT_GROUPS = {"Opponent's", "Player's", "Trainer's"}
+NAME_PREFIX = re.compile(r"^(.+?'s) ")
+STAGES = {"Basic": "basic", "Stage1": "stage1", "Stage2": "stage2"}
+
+SECTIONS = [Section("pokemon", "Pokémon"), Section("trainer", "Trainers"), Section("energy", "Energy")]
+POKEMON = Selector.of(tags=["pokemon"])
+LIMITS = [
+    Limit("Deck has {have} cards; it must have exactly 60.", min=60, max=60),
+    Limit("{have} copies of {name}; the limit is 4.", Selector.of(not_tags=["basic-energy"]), per="name", max=4),
+    Limit("No Basic Pokémon - you can't start a game.", Selector.of(tags=["pokemon", "basic"]), min=1),
+    Limit("More than 1 ACE SPEC card.", Selector.of(tags=["ace-spec"]), max=1),
+    Limit("More than 1 Radiant Pokémon.", Selector.of(tags=["pokemon", "radiant"]), max=1),
+]
+
+
+def card_text(raw):
+    parts = [raw.get("effect") or ""]
+    parts += [a.get("effect") or "" for a in raw.get("abilities") or []]
+    parts += [a.get("effect") or "" for a in raw.get("attacks") or []]
+    return "\n".join(p for p in parts if p)
+
+
+def group_of(name):
+    """Owner prefix of a card name ("Team Rocket's Mewtwo ex" -> "Team Rocket's")."""
+    m = NAME_PREFIX.match(name or "")
+    return m.group(1) if m else None
+
+
+def group_refs(raw):
+    return {g for g in GROUP_REF.findall(card_text(raw)) if g not in NOT_GROUPS}
+
+
+def is_basic_energy(raw):
+    return raw.get("category") == "Energy" and raw.get("energyType") == "Normal"
+
+
+def energy_provides(raw):
+    """Energy types (symbols) an Energy card can provide."""
+    if is_basic_energy(raw):
+        return {sym for t, sym in TYPE_SYMBOL.items() if t in raw.get("name", "")}
+    text = card_text(raw)
+    if re.search(r"\b(every|any) type\b", text):
+        return set(SYMBOL_TYPE)
+    return set(re.findall(r"\{([GRWLPFDMY])\}", text))
+
+
+def image(raw, quality):
+    return f"{raw['image']}/{quality}.webp" if raw.get("image") else None
+
+
+def to_card(raw):
+    category = raw.get("category")
+    name = raw.get("name", "")
+    tags, attrs = set(), {}
+    if category == "Pokemon":
+        tags.add("pokemon")
+        if raw.get("stage") in STAGES:
+            tags.add(STAGES[raw["stage"]])
+        if name.startswith("Radiant "):
+            tags.add("radiant")
+        attrs["types"] = {TYPE_SYMBOL[t] for t in raw.get("types") or [] if t in TYPE_SYMBOL}
+        if group_of(name):
+            attrs["group"] = group_of(name)
+    elif category == "Trainer":
+        tags.add("trainer")
+        if raw.get("trainerType"):
+            tags.add(raw["trainerType"].lower())
+    elif category == "Energy":
+        tags.add("energy")
+        if is_basic_energy(raw):
+            tags.add("basic-energy")
+        attrs["types"] = energy_provides(raw)
+    if "ACE SPEC" in (raw.get("rarity") or ""):
+        tags.add("ace-spec")
+
+    details = []
+    if category == "Pokemon":
+        line = f"{raw.get('stage', '')} · {raw.get('hp', '?')} HP · {'/'.join(raw.get('types') or [])}"
+        if raw.get("evolveFrom"):
+            line += f" · evolves from {raw['evolveFrom']}"
+        details.append(("", line))
+    for a in raw.get("abilities") or []:
+        details.append((f"{a.get('type', 'Ability')}: {a.get('name', '')}", a.get("effect") or ""))
+    for a in raw.get("attacks") or []:
+        heading = f"{a.get('name', '')} [{', '.join(a.get('cost') or [])}] {a.get('damage') or ''}".strip()
+        details.append((heading, a.get("effect") or ""))
+    if raw.get("effect"):
+        details.append(("", raw["effect"]))
+
+    set_name = (raw.get("set") or {}).get("name") or ""
+    return Card(
+        id=raw["id"], name=name, section={"Pokemon": "pokemon", "Trainer": "trainer", "Energy": "energy"}.get(category, "other"),
+        image=image(raw, "low"), image_large=image(raw, "high"),
+        subtitle=" · ".join(p for p in (set_name, raw.get("localId") or "") if p),
+        tags=tags, attrs=attrs, details=details,
+    )
+
+
+def to_rules(raw, prior_stage=None):
+    """prior_stage: what this card's `evolveFrom` evolves from, if known (for Rare Candy)."""
+    rules = CardRules()
+    name = raw.get("name", "")
+    text = card_text(raw)
+
+    # --- Evolution -------------------------------------------------------------------
+    prev = raw.get("evolveFrom")
+    if raw.get("category") == "Pokemon" and prev:
+        routes = [Route([Condition(Selector.of(name=prev), prev)])]
+        if raw.get("stage") == "Stage2" and prior_stage:
+            routes.append(Route(
+                [Condition(Selector.of(name=prior_stage), prior_stage), Condition(Selector.of(name="Rare Candy"), "Rare Candy")],
+                note=f"{name} has no {prev} in the deck; it relies on Rare Candy from {prior_stage}."))
+        rules.requirements.append(Requirement("evolves from", routes, ratio=True))
+
+    # --- Group synergy ("Team Rocket's", "Ethan's", ...) ------------------------------
+    for g in sorted(group_refs(raw)):
+        members = Selector.of(tags=["pokemon"], group=g)
+        rules.wants.append(Want(members, f"{{card}} works with {g} Pokémon, but the deck has none."))
+        if re.search(rf"only be attached to (?:an? )?{re.escape(g)} Pok[ée]mon", text):
+            rules.all_musts.append(AllMust(POKEMON, members, f"{{card}} only works on {g} Pokémon; these aren't: {{others}}.",
+                                           level="info"))
+        if re.search(rf"all of your Pok[ée]mon in play are {re.escape(g)} Pok[ée]mon", text):
+            rules.all_musts.append(AllMust(POKEMON, members, f"{{card}}'s bonus needs every Pokémon in play to be {g}; "
+                                                             f"the deck also has {{others}}."))
+        m = re.search(rf"(\d+) or more {re.escape(g)} Pok[ée]mon in play", text)
+        if m and int(m.group(1)) > 1:
+            rules.wants.append(Want(members, f"{{card}} needs {m.group(1)}+ {g} Pokémon in play; the deck has only "
+                                             f"{{have}} {g} Pokémon cards.", min=int(m.group(1))))
+
+    # --- Energy ----------------------------------------------------------------------
+    if raw.get("category") == "Pokemon":
+        for a in raw.get("attacks") or []:
+            needs = {TYPE_SYMBOL[t] for t in a.get("cost") or [] if t in TYPE_SYMBOL}
+            if needs:
+                rules.costs.append(Cost(a.get("name", "Attack"), needs))
+    if raw.get("category") == "Energy":
+        rules.provides = Provides(energy_provides(raw))
+    for sym in sorted(set(re.findall(r"Basic \{([GRWLPFDMY])\} Energy", text))):
+        rules.wants.append(Want(Selector.of(tags=["basic-energy"], types=sym),
+                                f"{{card}} uses Basic {{{{{sym}}}}} Energy, but the deck has none."))
+    return rules
+
+
+def resource_label(sym):
+    return f"{{{sym}}} ({SYMBOL_TYPE.get(sym, sym)})"

@@ -1,0 +1,117 @@
+"""TCGdex client. TCGdex is free and keyless - the same source card-hub's autofill uses, so
+card-hub's set_name/card_number fields line up with it. Raw card JSON is kept in the core's
+plugin cache."""
+
+import asyncio
+import re
+
+import httpx
+
+BASE = "https://api.tcgdex.net/v2/en"
+HEADERS = {"User-Agent": "card-deck-tester-ptcg/0.1 (self-hosted)", "Accept": "application/json"}
+# Fields we never use and that bloat the cache (pricing changes daily anyway)
+DROP_FIELDS = ("pricing", "variants_detailed", "boosters")
+
+
+class TcgdexClient:
+    def __init__(self, cache):
+        self.cache = cache
+        self._http = None
+        self._limit = asyncio.Semaphore(8)
+
+    def http(self):
+        if self._http is None:
+            self._http = httpx.AsyncClient(base_url=BASE, headers=HEADERS, timeout=20)
+        return self._http
+
+    async def _get(self, path, params=None):
+        async with self._limit:
+            res = await self.http().get(path, params=params)
+        if res.status_code == 404:
+            return None
+        res.raise_for_status()
+        return res.json()
+
+    async def card(self, card_id):
+        key = f"card:{card_id}"
+        cached = self.cache.get(key)
+        if cached:
+            return cached
+        raw = await self._get(f"/cards/{card_id}")
+        if not raw:
+            return None
+        for k in DROP_FIELDS:
+            raw.pop(k, None)
+        if isinstance(raw.get("set"), dict):
+            raw["set"] = {k: raw["set"].get(k) for k in ("id", "name")}
+        self.cache.set(key, raw)
+        return raw
+
+    async def search(self, query, limit=40):
+        """Name search -> brief rows (id, localId, name, image)."""
+        return await self._get("/cards", {"name": query, "pagination:itemsPerPage": limit}) or []
+
+    async def named(self, name):
+        return await self._get("/cards", {"name": f"eq:{name}"}) or []
+
+    async def sets(self):
+        cached = self.cache.get("sets")
+        if cached:
+            return cached
+        data = await self._get("/sets") or []
+        sets = [{"id": s["id"], "name": s["name"]} for s in data]
+        self.cache.set("sets", sets)
+        return sets
+
+    async def resolve(self, name, set_name, number):
+        """Find the card id for a collection row. Tries set + number first (how card-hub's
+        TCGdex autofill stores cards), then falls back to an exact-name search."""
+        set_ids = []
+        if set_name:
+            target = _norm(set_name)
+            set_ids = [s["id"] for s in await self.sets() if _norm(s["name"]) == target or _norm(s["id"]) == target]
+        for set_id in set_ids:
+            for n in _number_variants(number):
+                raw = await self.card(f"{set_id}-{n}")
+                if raw and (not name or _norm(name) in _norm(raw["name"]) or _norm(raw["name"]) in _norm(name)):
+                    return raw["id"]
+        if name:
+            rows = await self.named(name)
+            numbers = set(_number_variants(number))
+            matches = [r for r in rows if not numbers or r["localId"] in numbers]
+            if len(matches) == 1:
+                return matches[0]["id"]
+            for r in matches:
+                if any(r["id"].startswith(f"{s}-") for s in set_ids):
+                    return r["id"]
+        return None
+
+    async def evolves_from(self, name):
+        """What a card named `name` evolves from, using any printing (None if it doesn't)."""
+        key = f"evolves:{name}"
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached or None
+        prev = ""
+        for r in (await self.named(name))[:3]:
+            raw = await self.card(r["id"])
+            if raw and raw.get("category") == "Pokemon":
+                prev = raw.get("evolveFrom") or ""
+                break
+        self.cache.set(key, prev)
+        return prev or None
+
+
+def _number_variants(number):
+    n = (number or "").strip().lstrip("#")
+    n = n.split("/")[0].strip()          # "81/182" -> "81"
+    if not n:
+        return []
+    variants = [n]
+    if n.isdigit():
+        variants += [n.zfill(3), str(int(n))]
+    return list(dict.fromkeys(variants))
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower().replace("é", "e"))

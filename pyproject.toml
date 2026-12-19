@@ -1,0 +1,23 @@
+[project]
+name = "card-deck-tester-ptcg"
+version = "0.1.0"
+description = "Pokémon TCG plugin for card-deck-tester (card data from TCGdex)"
+requires-python = ">=3.11"
+# card-deck-tester isn't on PyPI: install it first (pip install /path/to/card-deck-tester)
+dependencies = [
+  "card-deck-tester",
+  "httpx==0.29.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.entry-points."card_deck_tester.games"]
+ptcg = "card_deck_tester_ptcg:PokemonTCG"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["card_deck_tester_ptcg"]
