@@ -2,9 +2,13 @@
 
 from card_deck_tester.checks import check
 
-from card_deck_tester_ptcg import overrides
-from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, resource_label, to_card,
-                                         to_rules)
+import os
+
+import pytest
+
+from card_deck_tester_ptcg import corpus, overrides
+from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, group_tag, resource_label,
+                                         to_card, to_rules)
 
 
 def pokemon(id, name, stage="Basic", evolve_from=None, cost=("Colorless",), text=""):
@@ -115,6 +119,39 @@ def test_group_references():
     assert not any("but the deck has none" in m for m in msgs(r))
 
 
+def test_group_wording_around_a_known_name():
+    bag = trainer("t-7", "Hop's Bag", "Search your deck for up to 2 Basic Hop's Pokémon and put them onto your Bench.")
+    assert group_refs(bag) == {"Hop's"}
+    zoroark = pokemon("n-1", "N's Zoroark ex", text="Choose 1 of your Benched N's Pokémon's attacks and use it.")
+    assert group_refs(zoroark) == {"N's"}
+    assert group_refs(trainer("t", "Fake", "Search for a Basic Gary's Pokémon.")) == set()
+
+    r = run(padded([(pokemon("h-1", "Hop's Wooloo"), 4), (bag, 2)]))
+    assert not any("works with" in m for m in msgs(r))
+    r = run(padded([(pokemon("p-1", "Abra"), 4), (bag, 2)]))
+    assert "Hop's Bag works with Hop's Pokémon, but the deck has none." in msgs(r, "warning")
+
+
+def test_group_tag():
+    assert group_tag("Team Rocket's") == "group:team-rocket"
+    assert group_tag("N's") == "group:n"
+    assert "group:hop" in to_card(pokemon("h-1", "Hop's Wooloo")).tags
+    assert not any(t.startswith("group:") for t in to_card(pokemon("g-1", "Gary's Eevee")).tags)
+
+
+def test_corpus_check():
+    cards = [pokemon("h-1", "Hop's Wooloo"), pokemon("g-1", "Gary's Eevee"),
+             trainer("t-1", "Gary's Order", "Search for a Gary's Pokémon."),
+             trainer("t-2", "Boss's Orders", "Switch in 1 of your opponent's Benched Pokémon.")]
+    assert corpus.check(cards) == ["Pokémon name prefix \"Gary's\" isn't in GROUPS: Gary's Eevee",
+                                   "\"Gary's Pokémon\" in text isn't a known group: Gary's Order"]
+
+
+@pytest.mark.skipif(not os.environ.get("PTCG_CORPUS"), reason="set PTCG_CORPUS to a folder of TCGdex card JSON")
+def test_full_corpus():
+    assert corpus.check(corpus.load(os.environ["PTCG_CORPUS"])) == []
+
+
 def test_group_count():
     mewtwo = pokemon("tr-3", "Team Rocket's Mewtwo ex",
                      text="This Pokémon can't attack unless you have 4 or more Team Rocket's Pokémon in play.")
@@ -151,8 +188,8 @@ def test_to_card():
     c = to_card({**pokemon("sv1-1", "Team Rocket's Meowth", cost=["Darkness"]), "types": ["Darkness"], "hp": 70,
                  "image": "https://img/x", "localId": "1", "set": {"id": "sv1", "name": "Set One"}})
     assert c.section == "pokemon"
-    assert c.tags == {"pokemon", "basic"}
-    assert c.attrs == {"types": {"D"}, "group": "Team Rocket's"}
+    assert c.tags == {"pokemon", "basic", "group:team-rocket"}
+    assert c.attrs == {"types": {"D"}}
     assert c.image == "https://img/x/low.webp" and c.image_large == "https://img/x/high.webp"
     assert c.subtitle == "Set One · 1"
     assert to_card({"id": "x", "name": "Brief row"}).section == "other"

@@ -13,9 +13,13 @@ TYPE_SYMBOL = {
 }
 SYMBOL_TYPE = {v: k for k, v in TYPE_SYMBOL.items()}
 
-# "Team Rocket's Pokémon", "Ethan's Pokémon" - a capitalised owner name before "Pokémon"
-GROUP_REF = re.compile(r"((?:[A-Z][\w.\-é]*\s)*[A-Z][\w.\-é]*'s) Pok[ée]mon")
-NOT_GROUPS = {"Opponent's", "Player's", "Trainer's"}
+# Owner groups: every "X's" prefix on a Pokémon name in TCGdex sv01-me06 (5,144 cards, 2026-12-19).
+# Text only matches these exact names, so wording around them ("Basic Hop's Pokémon", "Benched N's
+# Pokémon") can't invent a group. A new set's group goes here; `corpus.py` reports any that's missing.
+GROUPS = ("Team Rocket's", "N's", "Hop's", "Iono's", "Cynthia's", "Ethan's", "Lillie's", "Marnie's", "Erika's",
+          "Larry's", "Steven's", "Arven's", "Misty's")
+GROUP_REF = re.compile(r"(?<![\w'])(" + "|".join(re.escape(g) for g in sorted(GROUPS, key=len, reverse=True))
+                       + r") Pok[ée]mon")
 NAME_PREFIX = re.compile(r"^(.+?'s) ")
 STAGES = {"Basic": "basic", "Stage1": "stage1", "Stage2": "stage2"}
 
@@ -40,14 +44,25 @@ def card_text(raw):
     return "\n".join(p for p in parts if p)
 
 
-def group_of(name):
-    """Owner prefix of a card name ("Team Rocket's Mewtwo ex" -> "Team Rocket's")."""
+def name_prefix(name):
+    """Owner prefix of a card name ("Team Rocket's Mewtwo ex" -> "Team Rocket's"), known group or not."""
     m = NAME_PREFIX.match(name or "")
     return m.group(1) if m else None
 
 
+def group_of(name):
+    """The card name's group, if its prefix is one of `GROUPS`."""
+    g = name_prefix(name)
+    return g if g in GROUPS else None
+
+
+def group_tag(group):
+    """"Team Rocket's" -> "group:team-rocket"."""
+    return "group:" + re.sub(r"[^a-z0-9]+", "-", group.removesuffix("'s").lower()).strip("-")
+
+
 def group_refs(raw):
-    return {g for g in GROUP_REF.findall(card_text(raw)) if g not in NOT_GROUPS}
+    return set(GROUP_REF.findall(card_text(raw)))
 
 
 def is_basic_energy(raw):
@@ -80,7 +95,7 @@ def to_card(raw):
             tags.add("radiant")
         attrs["types"] = {TYPE_SYMBOL[t] for t in raw.get("types") or [] if t in TYPE_SYMBOL}
         if group_of(name):
-            attrs["group"] = group_of(name)
+            tags.add(group_tag(group_of(name)))
     elif category == "Trainer":
         tags.add("trainer")
         if raw.get("trainerType"):
@@ -134,7 +149,7 @@ def to_rules(raw, prior_stage=None):
 
     # --- Group synergy ("Team Rocket's", "Ethan's", ...) ------------------------------
     for g in sorted(group_refs(raw)):
-        members = Selector.of(tags=["pokemon"], group=g)
+        members = Selector.of(tags=["pokemon", group_tag(g)])
         rules.wants.append(Want(members, f"{{card}} works with {g} Pokémon, but the deck has none."))
         if re.search(rf"only be attached to (?:an? )?{re.escape(g)} Pok[ée]mon", text):
             rules.all_musts.append(AllMust(POKEMON, members, f"{{card}} only works on {g} Pokémon; these aren't: {{others}}.",
