@@ -33,6 +33,16 @@ class TcgdexClient:
         return res.json()
 
     async def card(self, card_id):
+        raw = await self._raw(card_id)
+        if raw and raw.get("category") == "Pokemon" and not raw.get("evolveFrom"):
+            # New sets come with no evolveFrom at all, and some list evolved Pokémon as Basic
+            # (me06's Mega Malamar ex): take the line from another printing.
+            evo = await self.evolution(raw.get("name", ""))
+            if evo:
+                raw = {**raw, "stage": evo[0], "evolveFrom": evo[1]}
+        return raw
+
+    async def _raw(self, card_id):
         key = f"card:{card_id}"
         cached = self.cache.get(key)
         if cached:
@@ -46,6 +56,25 @@ class TcgdexClient:
             raw["set"] = {k: raw["set"].get(k) for k in ("id", "name")}
         self.cache.set(key, raw)
         return raw
+
+    async def evolution(self, name):
+        """(stage, evolveFrom) from any printing of `name` that has it. "Mega X ex" takes X's
+        line. None if no printing says it evolves."""
+        key = f"evolution:{name}"
+        cached = self.cache.get(key)
+        if cached is not None:
+            return tuple(cached) if cached else None
+        found = None
+        for r in (await self.named(name))[:8]:
+            raw = await self._raw(r["id"])
+            if raw and raw.get("category") == "Pokemon" and raw.get("evolveFrom"):
+                found = (raw.get("stage"), raw["evolveFrom"])
+                break
+        m = re.fullmatch(r"Mega (.+?) ex", name)
+        if not found and m:
+            found = await self.evolution(m.group(1))
+        self.cache.set(key, list(found) if found else [])
+        return found
 
     async def search(self, query, limit=40):
         """Name search -> brief rows (id, localId, name, image)."""
