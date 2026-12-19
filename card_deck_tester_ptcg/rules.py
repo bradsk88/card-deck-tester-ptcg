@@ -4,7 +4,7 @@ wrongly are fixed in `overrides.py`."""
 
 import re
 
-from card_deck_tester.model import (AllMust, Card, CardRules, Condition, Cost, Limit, Provides, Requirement,
+from card_deck_tester.model import (AllMust, Card, CardRules, Condition, Cost, Limit, OpeningHand, Provides, Requirement,
                                     Route, Section, Selector, Want)
 
 TYPE_SYMBOL = {
@@ -28,6 +28,9 @@ LIMITS = [
     Limit("More than 1 ACE SPEC card.", Selector.of(tags=["ace-spec"]), max=1),
     Limit("More than 1 Radiant Pokémon.", Selector.of(tags=["pokemon", "radiant"]), max=1),
 ]
+
+# Draw 7; with no Basic Pokémon in hand it's a mulligan (shuffle back, redraw); then 6 Prize cards
+OPENING_HAND = OpeningHand(7, Selector.of(tags=["pokemon", "basic"]), "Basic Pokémon", [("Prize cards", 6)])
 
 
 def card_text(raw):
