@@ -26,6 +26,13 @@ class PokemonTCG(Game):
         raw = await self.tcgdex.card(card_id)
         return overrides.fix_card(raw, rules.to_card(raw)) if raw else None
 
+    async def external_row(self, card_id):
+        # card-hub's TCGdex autofill writes the set's name and the card's number in the set
+        raw = await self.tcgdex.card(card_id)
+        if not raw:
+            return card_id, None, None
+        return raw.get("name"), (raw.get("set") or {}).get("name"), raw.get("localId")
+
     async def search(self, query):
         # Brief rows (id, localId, name, image): enough for a result tile
         return [rules.to_card(r) for r in await self.tcgdex.search(query)]
