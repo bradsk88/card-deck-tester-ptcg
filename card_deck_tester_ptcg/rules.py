@@ -33,8 +33,9 @@ LIMITS = [
     Limit("More than 1 Radiant Pokémon.", Selector.of(tags=["pokemon", "radiant"]), max=1),
 ]
 
-# Draw 7; with no Basic Pokémon in hand it's a mulligan (shuffle back, redraw); then 6 Prize cards
-OPENING_HAND = OpeningHand(7, Selector.of(tags=["pokemon", "basic"]), "Basic Pokémon", [("Prize cards", 6)])
+# Draw 7; with no Basic Pokémon in hand, shuffle back and redraw (a mulligan); then 6 Prize cards, then
+# 7 turn draws for `turns.simulate`
+OPENING_HAND = OpeningHand(7, Selector.of(tags=["pokemon", "basic"]), "Basic Pokémon", [("Prize cards", 6)], turn_draws=7)
 
 
 def card_text(raw):

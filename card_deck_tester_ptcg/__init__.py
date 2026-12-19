@@ -1,9 +1,9 @@
 """Pokémon TCG support for card-deck-tester, using TCGdex card data."""
 
 from card_deck_tester.game import Game
-from card_deck_tester.model import CardRules
+from card_deck_tester.model import CardRules, TurnNotes
 
-from . import overrides, rules
+from . import overrides, rules, turns
 from .tcgdex import TcgdexClient
 
 
@@ -32,6 +32,11 @@ class PokemonTCG(Game):
 
     async def resolve(self, name, set_name, number):
         return await self.tcgdex.resolve(name, set_name, number)
+
+    async def simulate_turns(self, hand, set_aside, draws):
+        raws = {c.id: await self.tcgdex.card(c.id) for c in hand + draws}
+        known = lambda cards: [raws[c.id] for c in cards if raws.get(c.id)]
+        return TurnNotes(turns.simulate(known(hand), known(draws)), turns.NOTE)
 
     async def card_rules(self, card):
         raw = await self.tcgdex.card(card.id)
