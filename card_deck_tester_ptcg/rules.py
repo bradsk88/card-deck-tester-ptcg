@@ -166,9 +166,9 @@ def to_rules(raw, prior_stage=None):
     # --- Energy ----------------------------------------------------------------------
     if raw.get("category") == "Pokemon":
         for a in raw.get("attacks") or []:
+            # A Colorless-only attack gets an empty cost: any Energy pays it
             needs = {TYPE_SYMBOL[t] for t in a.get("cost") or [] if t in TYPE_SYMBOL}
-            if needs:
-                rules.costs.append(Cost(a.get("name", "Attack"), needs))
+            rules.costs.append(Cost(a.get("name", "Attack"), needs))
     if raw.get("category") == "Energy":
         rules.provides = Provides(energy_provides(raw))
     for sym in sorted(set(re.findall(r"Basic \{([GRWLPFDMY])\} Energy", text))):
