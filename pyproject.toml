@@ -9,6 +9,9 @@ dependencies = [
   "httpx==0.29.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/bradsk88/card-deck-tester-ptcg"
+
 [project.optional-dependencies]
 dev = ["pytest"]
 
