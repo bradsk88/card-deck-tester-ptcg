@@ -189,7 +189,8 @@ def to_rules(raw, prior_stage=None):
     # --- Group synergy ("Team Rocket's", "Ethan's", ...) ------------------------------
     for g in sorted(group_refs(raw)):
         members = Selector.of(tags=["pokemon", group_tag(g)])
-        rules.wants.append(Want(members, f"{{card}} works with {g} Pokémon, but the deck has none."))
+        # An opportunity (suggested, not flagged); "N or more ... in play" below is a warning
+        rules.wants.append(Want(members, f"{{card}} works with {g} Pokémon.", level=None))
         if re.search(rf"only be attached to (?:an? )?{re.escape(g)} Pok[ée]mon", text):
             rules.all_musts.append(AllMust(POKEMON, members, f"{{card}} only works on {g} Pokémon; these aren't: {{others}}.",
                                            level="info"))

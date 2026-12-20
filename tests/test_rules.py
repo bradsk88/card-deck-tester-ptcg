@@ -110,8 +110,11 @@ def test_group_references():
     assert group_refs(ariana) == {"Team Rocket's"}
     assert group_refs(trainer("t", "Boss's Orders", "Switch in 1 of your opponent's Benched Pokémon.")) == set()
 
-    r = run(padded([(pokemon("a-1", "Abra"), 4), (ariana, 4)]))
-    assert "Team Rocket's Ariana works with Team Rocket's Pokémon, but the deck has none." in msgs(r, "warning")
+    # an opportunity: owned Team Rocket's Pokémon are suggested, but no Team Rocket's Pokémon isn't flagged
+    meowth = pokemon("tr-2", "Team Rocket's Meowth")
+    r = run(padded([(pokemon("a-1", "Abra"), 4), (ariana, 4)]), owned=[meowth])
+    assert not any("works with" in m for m in msgs(r))
+    assert any(s["card_id"] == "tr-2" and s["reason"] == "Helps Team Rocket's Ariana" for s in r["suggestions"])
 
     r = run(padded([(pokemon("tr-2", "Team Rocket's Meowth"), 4), (pokemon("a-1", "Abra"), 2), (ariana, 4)]))
     assert any("needs every Pokémon in play to be Team Rocket's; the deck also has Abra" in m
@@ -129,7 +132,7 @@ def test_group_wording_around_a_known_name():
     r = run(padded([(pokemon("h-1", "Hop's Wooloo"), 4), (bag, 2)]))
     assert not any("works with" in m for m in msgs(r))
     r = run(padded([(pokemon("p-1", "Abra"), 4), (bag, 2)]))
-    assert "Hop's Bag works with Hop's Pokémon, but the deck has none." in msgs(r, "warning")
+    assert not any("works with" in m for m in msgs(r))
 
 
 def test_group_tag():
