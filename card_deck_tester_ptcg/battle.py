@@ -30,6 +30,10 @@ ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
 BENCH_SIZE = 5
 PRIZES = 6
 ALL_TYPES = set(TYPE_SYMBOL.values())
+# A solo game's opponent (Game.solo_opponent): a target that is never Knocked Out and its Prize cards
+TARGET, PRIZE = "solo-target", "solo-prize"
+SOLO_RAWS = {TARGET: {"name": "Practice target", "category": "Pokemon", "stage": "Basic", "hp": 100000},
+             PRIZE: {"name": "Prize card", "category": "Trainer"}}
 NUM = r"(\d+|a)"
 LOCK = re.compile(r"During your next turn, this Pokémon can't (?:attack|use ([\w'’ -]+))\.")
 DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+) )?Energy from this Pokémon\.")
@@ -175,12 +179,23 @@ class Match:
 
     def play(self):
         t = self.t
-        for p in (0, 1):
-            t.shuffle(p)
-        with t.step(f"Coin flip: heads, {t.names[0]} goes first; tails, {t.names[1]} does."):
-            first = 0 if t.flip("Who goes first") else 1
+        solo = t.solo_turns is not None      # player 1 is the practice target: it never acts
+        players = (0,) if solo else (0, 1)
+        for p in players:
+            if not t.stacked:
+                t.shuffle(p)
+        if solo:
+            first = 0
+            with t.step(f"{t.names[1]}: {t.names[0]} goes first, and it never attacks or plays cards.", 1):
+                target, *prizes = t.zone(1, "deck")
+                t.move(target, "active")
+                for x in prizes:
+                    t.move(x, "prizes")
+        else:
+            with t.step(f"Coin flip: heads, {t.names[0]} goes first; tails, {t.names[1]} does."):
+                first = 0 if t.flip("Who goes first") else 1
         mulligans = [0, 0]
-        for p in (0, 1):
+        for p in players:
             if not any(self.is_basic(x) for x in t.zone(p, "deck")):
                 return t.end(1 - p, f"{t.names[p]} has no Basic Pokémon, so {t.names[1 - p]} wins.")
             while True:
@@ -193,11 +208,11 @@ class Match:
                     for x in list(t.zone(p, "hand")):
                         t.move(x, "deck")
                     t.shuffle(p)
-        for p in (0, 1):
+        for p in players:
             if mulligans[1 - p]:
                 with t.step(f"{t.names[p]} draws {self.plural(mulligans[1 - p], 'card')} for {t.names[1 - p]}'s mulligans.", p):
                     t.draw(p, mulligans[1 - p])
-        for p in (0, 1):
+        for p in players:
             basics = sorted((x for x in t.zone(p, "hand") if self.is_basic(x)), key=self.setup_rank)
             with t.step(f"{t.names[p]} puts {self.name(basics[0])} in the Active Spot.", p):
                 t.move(basics[0], "active")
@@ -208,6 +223,9 @@ class Match:
         p = first
         while True:
             t.next_turn(p)
+            if solo and p == 1:
+                p = 0
+                continue
             if not t.zone(p, "deck"):
                 return t.end(1 - p, f"{t.names[p]} can't draw a card, so {t.names[1 - p]} wins.")
             with t.step(f"{t.names[p]} draws a card.", p):
@@ -222,6 +240,8 @@ class Match:
             self.play_trainers(p, late=True)
             if t.turn > 1 and self.attack(p):
                 return
+            if solo and len(t.own_turns(0)) >= t.solo_turns:
+                return t.end(None, f"{t.names[0]} played {self.plural(t.solo_turns, 'turn')}.")
             p = 1 - p
 
     def play_trainers(self, p, late):
@@ -380,6 +400,7 @@ class Match:
             with t.step(f"for {dmg} damage{note}."):
                 if dmg:
                     t.mark(d, d.marks + dmg)
+                    t.score(dmg)
             self.after_effects(a, atk)
         if d.marks < self.hp(d):
             return False

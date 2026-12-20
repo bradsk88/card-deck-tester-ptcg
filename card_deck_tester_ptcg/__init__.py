@@ -1,7 +1,7 @@
 """Pokémon TCG support for card-deck-tester, using TCGdex card data."""
 
 from card_deck_tester.game import Game
-from card_deck_tester.model import CardRules, TurnNotes
+from card_deck_tester.model import Card, CardRules, TurnNotes
 
 from . import battle, overrides, rules, turns
 from .tcgdex import TcgdexClient
@@ -19,6 +19,7 @@ class PokemonTCG(Game):
     battle_zones = battle.ZONES
     variant_word = "printing"   # another set's card with the same name
     unpaid_label = "off-type"   # a recommendation with an attack cost the deck's Energy types can't pay
+    measure = "damage"          # Analyze charts the damage done each turn
 
     def __init__(self):
         super().__init__()
@@ -57,8 +58,14 @@ class PokemonTCG(Game):
         lines, damage = turns.simulate_damage(known(hand), known(draws))
         return TurnNotes(lines, turns.NOTE, damage=damage, measure="damage")
 
+    def solo_opponent(self):
+        # A Pokémon too big to Knock Out that never acts, with Prize cards so "opponent's Prize cards" effects work
+        return "Practice target", ([Card(battle.TARGET, "Practice target", "pokemon")]
+                                   + [Card(battle.PRIZE, "Prize card", "trainer") for _ in range(battle.PRIZES)])
+
     async def play_battle(self, table):
-        raws = {c.id: await self.tcgdex.card(c.id) for c in {x.card.id: x.card for x in table.pieces.values()}.values()}
+        cards = {x.card.id: x.card for x in table.pieces.values()}.values()
+        raws = {c.id: battle.SOLO_RAWS.get(c.id) or await self.tcgdex.card(c.id) for c in cards}
         battle.Match(table, raws).play()
 
     async def card_rules(self, card):
