@@ -216,6 +216,7 @@ class Match:
             basics = sorted((x for x in t.zone(p, "hand") if self.is_basic(x)), key=self.setup_rank)
             with t.step(f"{t.names[p]} puts {self.name(basics[0])} in the Active Spot.", p):
                 t.move(basics[0], "active")
+                t.played(basics[0])
                 basics[0].state["in"] = 0
             self.bench_basics(p, basics[1:])
             with t.step(f"{t.names[p]} sets aside {PRIZES} Prize cards.", p):
@@ -288,6 +289,7 @@ class Match:
             pk = max(free, key=lambda x: (x.zone == "active", self.best_attack_need(x)[1]))
             with t.step(f"{t.names[p]} attaches {self.name(tool)} to {self.name(pk)}.", p):
                 t.attach(tool, pk)
+                t.played(tool)
 
     def after_effects(self, a, atk):
         """The attacker's own effects: discarding Energy from it, not attacking next turn."""
@@ -318,6 +320,7 @@ class Match:
         with t.step(f"{t.names[p]} benches {', '.join(self.name(x) for x in basics)}.", p):
             for x in basics:
                 t.move(x, "bench")
+                t.played(x)
                 x.state["in"] = t.turn
 
     def evolve(self, p):
@@ -333,6 +336,7 @@ class Match:
                 if evo:
                     with t.step(f"{t.names[p]} evolves {self.name(pk)} into {self.name(evo)}.", p):
                         t.stack(evo, pk)
+                        t.played(evo)
                         evo.state["in"] = t.turn
                     changed = True
                     break
@@ -356,6 +360,7 @@ class Match:
         _, e, pk = best
         with t.step(f"{t.names[p]} attaches {self.name(e)} to {self.name(pk)}.", p):
             t.attach(e, pk)
+            t.played(e)
 
     def retreat(self, p):
         t = self.t

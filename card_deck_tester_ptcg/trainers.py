@@ -162,6 +162,7 @@ def do_bench(mt, p, m, card):
     with t.step(f"{t.names[p]} searches their deck and benches {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
         for x in got:
             t.move(x, "bench")
+            t.played(x)
             x.state["in"] = t.turn
         t.shuffle(p)
 
@@ -387,6 +388,7 @@ def play(mt, p, card):
     t = mt.t
     with t.step(f"{t.names[p]} plays {mt.name(card)}.", p):
         t.move(card, "discard")
+        t.played(card)
     for (_, _, do, _), m in plan(mt.raw(card)):
         do(mt, p, m, card)
 
