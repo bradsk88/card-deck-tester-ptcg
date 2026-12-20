@@ -16,6 +16,7 @@ class PokemonTCG(Game):
     tallies = rules.TALLIES
     opening_hand = rules.OPENING_HAND
     any_resource = "accepts any energy"
+    variant_word = "printing"   # another set's card with the same name
     unpaid_label = "off-type"   # a recommendation with an attack cost the deck's Energy types can't pay
 
     def __init__(self):
