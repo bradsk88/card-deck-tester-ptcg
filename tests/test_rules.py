@@ -233,3 +233,14 @@ def test_play_condition_refs():
     assert play_condition_refs({"name": "Glass Trumpet", "effect": "You can use this card only if you have any Tera Pokémon in play."}) == ["Tera Pokémon"]
     req = play_requirement(["Prism Tower"])
     assert (req.verb, [c.label for c in req.routes[0].conditions]) == ("needs", ["Prism Tower"])
+
+
+def test_tallies_count_pokemon_by_stage():
+    from card_deck_tester.checks import tallies
+    from card_deck_tester_ptcg.rules import TALLIES
+    cards = [to_card({"id": "a", "name": "Pawniard", "category": "Pokemon", "stage": "Basic"}),
+             to_card({"id": "b", "name": "Bisharp", "category": "Pokemon", "stage": "Stage1"}),
+             to_card({"id": "c", "name": "Kingambit", "category": "Pokemon", "stage": "Stage2"}),
+             to_card({"id": "d", "name": "Basic Metal Energy", "category": "Energy", "energyType": "Normal"})]
+    assert tallies(list(zip(cards, [4, 2, 2, 10])), TALLIES) == [
+        {"label": "Basic", "count": 4}, {"label": "Stage 1", "count": 2}, {"label": "Stage 2", "count": 2}]

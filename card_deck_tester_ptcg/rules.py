@@ -5,7 +5,7 @@ wrongly are fixed in `overrides.py`."""
 import re
 
 from card_deck_tester.model import (AllMust, Card, CardRules, Condition, Cost, Limit, OpeningHand, Provides, Requirement,
-                                    Route, Section, Selector, Want)
+                                    Route, Section, Selector, Tally, Want)
 
 TYPE_SYMBOL = {
     "Grass": "G", "Fire": "R", "Water": "W", "Lightning": "L", "Psychic": "P",
@@ -32,6 +32,10 @@ LIMITS = [
     Limit("More than 1 ACE SPEC card.", Selector.of(tags=["ace-spec"]), max=1),
     Limit("More than 1 Radiant Pokémon.", Selector.of(tags=["pokemon", "radiant"]), max=1),
 ]
+
+# Pokémon by stage, above a deck's checks
+TALLIES = [Tally("Basic", Selector.of(tags=["pokemon", "basic"])), Tally("Stage 1", Selector.of(tags=["pokemon", "stage1"])),
+           Tally("Stage 2", Selector.of(tags=["pokemon", "stage2"]))]
 
 # Draw 7; with no Basic Pokémon in hand, shuffle back and redraw (a mulligan); then 6 Prize cards, then
 # 7 turn draws for `turns.simulate`

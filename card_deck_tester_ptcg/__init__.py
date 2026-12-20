@@ -13,6 +13,7 @@ class PokemonTCG(Game):
     cardhub_game = "pokemon"
     sections = rules.SECTIONS
     limits = rules.LIMITS
+    tallies = rules.TALLIES
     opening_hand = rules.OPENING_HAND
 
     def __init__(self):
