@@ -94,3 +94,50 @@ def test_cant_attack_next_turn():
 def test_no_basic_pokemon_loses():
     t = game([FIRE] * 40, [EMBER] * 40)
     assert t.winner == 1 and t.reason == "A has no Basic Pokémon, so B wins."
+
+
+def trainer(name, kind, text):
+    return {"id": name, "name": name, "category": "Trainer", "trainerType": kind, "effect": text}
+
+
+NEST = trainer("Nest Ball", "Item", "Search your deck for a Basic Pokémon and put it onto your Bench. Then, shuffle your deck.")
+RESEARCH = trainer("Professor's Research", "Supporter", "Discard your hand and draw 7 cards.")
+BOSS = trainer("Boss's Orders", "Supporter", "Switch in 1 of your opponent's Benched Pokémon to the Active Spot.")
+CHARM = trainer("Bravery Charm", "Tool", "The Basic Pokémon this card is attached to gets +50 HP.")
+
+
+def test_trainer_plans_cover_all_their_text():
+    from card_deck_tester_ptcg.trainers import plan
+    assert plan(NEST) and plan(RESEARCH) and plan(BOSS) and plan(CHARM)
+    assert plan(trainer("Ultra Ball", "Item", "You can use this card only if you discard 2 other cards from your hand.\n\n"
+                        "Search your deck for a Pokémon, reveal it, and put it into your hand. Then, shuffle your deck."))
+    assert plan(trainer("Lillie's Determination", "Supporter", "Shuffle your hand into your deck. Then, draw 6 cards. "
+                        "If you have exactly 6 Prize cards remaining, draw 8 cards instead."))
+    # a piece that isn't known leaves the whole card unplayed
+    assert not plan(trainer("Half", "Item", "Draw 2 cards. Your opponent's Active Pokémon is now Asleep."))
+    assert not plan(trainer("Stadium", "Stadium", "Once during each player's turn, that player may draw a card."))
+
+
+def test_items_and_one_supporter_a_turn():
+    t = game([EMBER] * 14 + [NEST] * 6 + [RESEARCH] * 6 + [FIRE] * 14, [EMBER] * 20 + [FIRE] * 20, seed=2)
+    played = [(s["turn"], s["log"]) for s in t.steps if " plays " in s["log"]]
+    assert any("Nest Ball" in l for _, l in played) and any("Professor's Research" in l for _, l in played)
+    supporters = [n for n, l in played if "Research" in l]
+    assert len(supporters) == len(set(supporters)) and 1 not in supporters
+    for p in (0, 1):                                    # still every card somewhere
+        assert sum(len(z) for z in t.players[p].values()) + sum(len(x.attached) + len(x.under) for z in t.players[p].values() for x in z) == 40
+
+
+def test_boss_brings_up_a_pokemon_it_can_knock_out():
+    big = mon("Bigwall", 300, attacks=[])
+    t = game([EMBER] * 16 + [BOSS] * 8 + [FIRE] * 16, [big] * 10 + [SPROUT] * 30, seed=4)
+    assert any(l.startswith("A brings Sprig into B's Active Spot") for l in logs(t))
+
+
+def test_bravery_charm_adds_hp_to_a_basic():
+    t = game([EMBER] * 16 + [CHARM] * 8 + [FIRE] * 16, [EMBER] * 20 + [FIRE] * 20, seed=1)
+    assert any(l.startswith("A attaches Bravery Charm to Embling") for l in logs(t))
+    m = Match(t, {r["id"]: r for r in (EMBER, CHARM, FIRE)})
+    pk = next(x for x in t.pieces.values() if x.card.id == "Embling")
+    pk.attached = [next(x for x in t.pieces.values() if x.card.id == "Bravery Charm")]
+    assert m.hp(pk) == 110

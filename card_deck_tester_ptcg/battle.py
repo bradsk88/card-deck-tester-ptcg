@@ -5,16 +5,19 @@ Played: setup (7 cards, mulligans, Active and Bench, 6 Prize cards, a coin flip 
 benching Basic Pokémon, evolving, one Energy attachment a turn, retreating, attacking with Weakness and
 Resistance, Knock Outs, Prize cards, and the three ways to win. Attack effects played: coin-flip damage,
 "can't attack during your next turn", and discarding Energy from the attacker.
-Not played yet: Trainers, Abilities, other attack effects, Special Conditions.
+Trainers (see trainers.py): Items and one Supporter a turn whose whole text is understood, and Tools that add HP or
+damage. Not played yet: Stadiums, other Trainers, Abilities, other attack effects, Special Conditions.
 
 The AI is greedy: it attacks for a Knock Out if it can, otherwise for the most damage; it puts Energy where it
 gets an attack ready soonest (the Active Pokémon first); it retreats when the Active Pokémon can't attack but
-one on the Bench can."""
+one on the Bench can. It plays a Trainer when it's worth something now (drawing with a small hand, searching for
+what it needs, switching in a Pokémon its Active Pokémon can Knock Out)."""
 
 import re
 
 from card_deck_tester.battle import BattleZone
 
+from . import trainers
 from .rules import TYPE_SYMBOL, energy_provides
 from .turns import can_pay
 
@@ -100,6 +103,7 @@ def missing(cost, energies):
 class Match:
     def __init__(self, table, raws):
         self.t, self.raws = table, raws
+        self.supporter_turn = None
 
     # --- Card facts ---------------------------------------------------------------------
 
@@ -116,7 +120,7 @@ class Match:
         return self.is_pokemon(piece) and self.raw(piece).get("stage") == "Basic"
 
     def hp(self, piece):
-        return int(self.raw(piece).get("hp") or 0)
+        return int(self.raw(piece).get("hp") or 0) + trainers.tool_hp(self, piece)
 
     def energies(self, piece):
         return [energy_provides(self.raw(e)) for e in piece.attached if self.raw(e).get("category") == "Energy"]
@@ -153,6 +157,16 @@ class Match:
         if damage and any(r.get("type") in types for r in self.raw(defender).get("resistances") or []):
             out = max(0, out - 30)
         return out
+
+    def knocks_out(self, a, d):
+        """Whether `a` can Knock Out `d` now, even with every coin tails."""
+        n = len(self.energies(a))
+        return any(self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d) >= self.hp(d) - d.marks for atk in self.payable(a))
+
+    def damage(self, a, d, atk, n, flip):
+        """Damage before Weakness and Resistance, with the attacker's Tools."""
+        base = attack_damage(atk, n, flip)
+        return base + trainers.tool_damage(self, a, d) if base else base
 
     def plural(self, n, word):
         return f"{n} {word}{'' if n == 1 else 's'}"
@@ -198,14 +212,62 @@ class Match:
                 return t.end(1 - p, f"{t.names[p]} can't draw a card, so {t.names[1 - p]} wins.")
             with t.step(f"{t.names[p]} draws a card.", p):
                 t.draw(p)
+            self.play_trainers(p, late=False)
             self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)])
             if t.turn > 2:
                 self.evolve(p)
             self.attach_energy(p)
+            self.attach_tools(p)
             self.retreat(p)
+            self.play_trainers(p, late=True)
             if t.turn > 1 and self.attack(p):
                 return
             p = 1 - p
+
+    def play_trainers(self, p, late):
+        """Play Items and a Supporter while one is worth something; `late`: the ones played just before attacking
+        (switching). A Supporter is kept for later when a later one is worth more now."""
+        t = self.t
+        for _ in range(20):
+            options, held = [], 0.0
+            for x in t.zone(p, "hand"):
+                raw = self.raw(x)
+                kind = raw.get("trainerType")
+                if kind not in ("Item", "Supporter") or not trainers.plan(raw):
+                    continue
+                if kind == "Supporter" and (self.supporter_turn == t.turn or t.turn == 1):
+                    continue
+                v = trainers.worth(self, p, x)
+                if v is None or v <= 0:
+                    continue
+                if trainers.is_late(raw) == late:
+                    options.append((v, kind, x))
+                elif kind == "Supporter":
+                    held = max(held, v)
+            options = [o for o in options if o[1] != "Supporter" or o[0] >= held]
+            if not options:
+                return
+            v, kind, x = max(options, key=lambda o: o[0])
+            if kind == "Supporter":
+                self.supporter_turn = t.turn
+            trainers.play(self, p, x)
+            if not late:
+                self.bench_basics(p, [y for y in t.zone(p, "hand") if self.is_basic(y)])
+
+    def attach_tools(self, p):
+        """Each Tool that is played goes on a Pokémon without one: the Active Pokémon if it gains from it, else the
+        Benched Pokémon with the strongest attack."""
+        t = self.t
+        for tool in [x for x in t.zone(p, "hand") if self.raw(x).get("trainerType") == "Tool" and trainers.plan(self.raw(x))]:
+            kinds = {kind for (_, kind), _ in trainers.plan(self.raw(tool))}
+            free = [pk for pk in t.zone(p, "active") + t.zone(p, "bench")
+                    if not any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached)
+                    and ("hp" not in kinds or self.is_basic(pk))]
+            if not free:
+                continue
+            pk = max(free, key=lambda x: (x.zone == "active", self.best_attack_need(x)[1]))
+            with t.step(f"{t.names[p]} attaches {self.name(tool)} to {self.name(pk)}.", p):
+                t.attach(tool, pk)
 
     def after_effects(self, a, atk):
         """The attacker's own effects: discarding Energy from it, not attacking next turn."""
@@ -304,8 +366,8 @@ class Match:
         left = self.hp(d) - d.marks
         choices = []
         for atk in self.payable(a):
-            low = self.adjusted(attack_damage(atk, n, lambda: False), a, d)
-            avg = self.adjusted(expected_damage(atk, n), a, d)
+            low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d)
+            avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d)
             choices.append(((low >= left, avg), atk))
         choices = [c for c in choices if c[0][1] > 0]
         if not choices:
@@ -313,7 +375,7 @@ class Match:
         atk = max(choices, key=lambda c: c[0])[1]
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             t.hit(a, d)
-            dmg = self.adjusted(attack_damage(atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
+            dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
             note = "" if effect_played(atk) else " (its other effect isn't played yet)"
             with t.step(f"for {dmg} damage{note}."):
                 if dmg:

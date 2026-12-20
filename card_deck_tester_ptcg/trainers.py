@@ -1,0 +1,408 @@
+"""Trainer cards in test battles. A Trainer's text is read as a run of known pieces (EFFECTS: draw, search,
+switch, ...); a card is played only when pieces cover all of its text, so nothing is half played. Each piece
+can say what it's worth now (None: it can't be played) and do itself; a card is worth the sum of its pieces.
+
+Pokémon Tools (TOOLS) stay attached and change HP or damage; the Match asks `tool_hp` and `tool_damage`.
+Not played yet: Stadiums, and Trainers whose text has a piece not listed here."""
+
+import re
+
+from .rules import TYPE_SYMBOL, energy_provides, is_basic_energy
+
+SYMBOLS = "".join(TYPE_SYMBOL.values())
+
+
+# --- Choosing cards --------------------------------------------------------------------
+
+def need(mt, p, x):
+    """How much player `p` wants card `x` now (for searching, drawing to hand, or keeping it over discarding)."""
+    t, raw = mt.t, mt.raw(x)
+    in_play = t.zone(p, "active") + t.zone(p, "bench")
+    names = {mt.name(pk) for pk in in_play}
+    if mt.is_pokemon(x):
+        if raw.get("evolveFrom") in names:
+            return 6
+        if mt.is_basic(x):
+            return 4 if len(t.zone(p, "bench")) < 5 else 1
+        return 3 if raw.get("evolveFrom") in {mt.name(h) for h in t.zone(p, "hand")} else 1
+    if raw.get("category") == "Energy":
+        provides = energy_provides(raw)
+        helps = any(mt.best_attack_need(pk, [provides])[0] < mt.best_attack_need(pk)[0] for pk in in_play)
+        return 5 if helps else 2
+    if raw.get("trainerType") in ("Supporter", "Item"):
+        return 3 if plan(raw) else 0
+    return 1
+
+
+def pick(mt, p, cards, n):
+    return sorted(cards, key=lambda x: -need(mt, p, x))[:n]
+
+
+def count(word):
+    return 1 if word in ("a", "an", "another") else int(word)
+
+
+def kind_test(mt, kind):
+    """A test for the cards a search names, e.g. 'Basic Energy cards', 'Evolution Pokémon'. None if not understood."""
+    kind = re.sub(r"\bcards?$", "", kind).strip()
+    if kind == "Pokémon":
+        return mt.is_pokemon
+    if kind == "Evolution Pokémon":
+        return lambda x: mt.is_pokemon(x) and not mt.is_basic(x)
+    if kind == "Basic Pokémon":
+        return mt.is_basic
+    if m := re.fullmatch(r"Basic (.+'s) Pokémon", kind):
+        return lambda x: mt.is_basic(x) and mt.name(x).startswith(m.group(1) + " ")
+    if kind == "Basic Energy":
+        return lambda x: is_basic_energy(mt.raw(x))
+    if m := re.fullmatch(rf"Basic \{{([{SYMBOLS}])\}} Energy", kind):
+        return lambda x: is_basic_energy(mt.raw(x)) and m.group(1) in energy_provides(mt.raw(x))
+    if m := re.fullmatch(r'Supporter(?: card)? that has "(.+)" in its name', kind):
+        return lambda x: mt.raw(x).get("trainerType") == "Supporter" and m.group(1) in mt.name(x)
+    return None
+
+
+# --- Pieces: each is (pattern, worth(mt, p, m, card) -> float or None, do(mt, p, m, card)) ----------------
+
+def draw_worth(mt, p, n, hand_after):
+    if len(mt.t.zone(p, "deck")) <= n + 2:
+        return None if len(mt.t.zone(p, "deck")) < n else 0.1   # don't deck out
+    return max(0.0, n - 0.6 * hand_after)
+
+
+def less(v, cost):
+    """`v` minus `cost`, keeping None (can't be played)."""
+    return None if v is None else v - cost
+
+
+def hand_left(mt, p, card, cost=0):
+    return len(mt.t.zone(p, "hand")) - 1 - cost
+
+
+def draw(mt, p, n):
+    t = mt.t
+    with t.step(f"{t.names[p]} draws {mt.plural(min(n, len(t.zone(p, 'deck'))), 'card')}.", p):
+        t.draw(p, n)
+
+
+def do_draw(mt, p, m, card):
+    draw(mt, p, int(m.group(1)))
+
+
+def do_more(mt, p, m, card):
+    if len(mt.t.zone(1 - p, "prizes")) <= int(m.group(1)):
+        draw(mt, p, int(m.group(2)))
+
+
+def do_discard_hand_draw(mt, p, m, card):
+    t = mt.t
+    rest = [x for x in t.zone(p, "hand") if x is not card]
+    if rest:
+        with t.step(f"{t.names[p]} discards their hand ({mt.plural(len(rest), 'card')}).", p):
+            for x in rest:
+                t.move(x, "discard")
+    draw(mt, p, int(m.group(1)))
+
+
+def shuffle_draw_n(mt, p, m):
+    if m.group(2) and len(mt.t.zone(p, "prizes")) == int(m.group(2)):
+        return int(m.group(3))
+    return int(m.group(1))
+
+
+def do_shuffle_hand_draw(mt, p, m, card):
+    t = mt.t
+    rest = [x for x in t.zone(p, "hand") if x is not card]
+    with t.step(f"{t.names[p]} shuffles their hand ({mt.plural(len(rest), 'card')}) into their deck.", p):
+        for x in rest:
+            t.move(x, "deck")
+        t.shuffle(p)
+    draw(mt, p, shuffle_draw_n(mt, p, m))
+
+
+def discard_cost(m):
+    return count(m.group(1).split()[0])
+
+
+def cost_worth(mt, p, m, card):
+    n = discard_cost(m)
+    rest = [x for x in mt.t.zone(p, "hand") if x is not card]
+    if len(rest) < n:
+        return None
+    return -sum(need(mt, p, x) for x in sorted(rest, key=lambda x: need(mt, p, x))[:n]) / 3
+
+
+def do_cost(mt, p, m, card):
+    t = mt.t
+    rest = sorted((x for x in t.zone(p, "hand") if x is not card), key=lambda x: need(mt, p, x))[:discard_cost(m)]
+    with t.step(f"{t.names[p]} discards {', '.join(mt.name(x) for x in rest)}.", p):
+        for x in rest:
+            t.move(x, "discard")
+
+
+def search_count(m):
+    return int(m.group(2)) if m.group(2) else 1
+
+
+def bench_worth(mt, p, m, card):
+    test = kind_test(mt, m.group(3))
+    room = 5 - len(mt.t.zone(p, "bench"))
+    found = [x for x in mt.t.zone(p, "deck") if test and test(x)] if test else None
+    if found is None:
+        return None
+    k = min(search_count(m), room, len(found))
+    return 1.5 * k if k else None
+
+
+def do_bench(mt, p, m, card):
+    t = mt.t
+    test = kind_test(mt, m.group(3))
+    found = sorted((x for x in t.zone(p, "deck") if test(x)), key=mt.setup_rank)
+    got = found[:min(search_count(m), 5 - len(t.zone(p, "bench")))]
+    with t.step(f"{t.names[p]} searches their deck and benches {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
+        for x in got:
+            t.move(x, "bench")
+            x.state["in"] = t.turn
+        t.shuffle(p)
+
+
+def hand_worth(mt, p, m, card):
+    test = kind_test(mt, m.group(3))
+    if test is None:
+        return None
+    found = [x for x in mt.t.zone(p, "deck") if test(x)]
+    if not found:
+        return None
+    return sum(need(mt, p, x) for x in pick(mt, p, found, search_count(m))) / 3
+
+
+def do_hand(mt, p, m, card):
+    t = mt.t
+    test = kind_test(mt, m.group(3))
+    got = pick(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m))
+    with t.step(f"{t.names[p]} searches their deck for {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
+        for x in got:
+            t.move(x, "hand")
+        t.shuffle(p)
+
+
+def look_worth(mt, p, m, card):
+    top = mt.t.zone(p, "deck")[:int(m.group(1))]
+    return sum(need(mt, p, x) for x in pick(mt, p, top, int(m.group(2)))) / 3 if top else None
+
+
+def do_look(mt, p, m, card):
+    t = mt.t
+    top = t.zone(p, "deck")[:int(m.group(1))]
+    got = pick(mt, p, top, int(m.group(2)))
+    with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and takes {', '.join(mt.name(x) for x in got)}; "
+                f"the rest go to the bottom of the deck.", p):
+        for x in got:
+            t.move(x, "hand")
+        for x in top:
+            if x not in got:
+                t.move(x, "deck")
+
+
+def generator_targets(mt, p, sym):
+    return [x for x in mt.t.zone(p, "bench") if sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []}]
+
+
+def generator_worth(mt, p, m, card):
+    return 2.5 if generator_targets(mt, p, m.group(3)) and len(mt.t.zone(p, "deck")) > 5 else None
+
+
+def do_generator(mt, p, m, card):
+    t, sym = mt.t, m.group(3)
+    top = t.zone(p, "deck")[:int(m.group(1))]
+    found = [x for x in top if is_basic_energy(mt.raw(x)) and sym in energy_provides(mt.raw(x))][:int(m.group(2))]
+    targets = generator_targets(mt, p, sym)
+    with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and finds {mt.plural(len(found), 'Energy card')}.", p):
+        for e in found:
+            pk = min(targets, key=lambda x: mt.best_attack_need(x)[0] or 99)
+            t.attach(e, pk)
+        t.shuffle(p)
+
+
+def switch_pick(mt, p):
+    return max(mt.t.zone(p, "bench"), key=lambda x: (mt.ready_damage(x), mt.hp(x) - x.marks))
+
+
+def switch_worth(mt, p, m, card):
+    t = mt.t
+    if not t.zone(p, "active") or not t.zone(p, "bench") or t.turn < 2:
+        return None
+    a, b = t.zone(p, "active")[0], switch_pick(mt, p)
+    return 3.0 if not mt.ready_damage(a) and mt.ready_damage(b) else None
+
+
+def do_switch(mt, p, m, card):
+    t = mt.t
+    a, b = t.zone(p, "active")[0], switch_pick(mt, p)
+    with t.step(f"{t.names[p]} switches {mt.name(a)} with {mt.name(b)}.", p):
+        t.swap(a, b)
+
+
+def gust_target(mt, p):
+    """The opponent's Benched Pokémon the Active Pokémon can Knock Out (most Prize cards first), if the current
+    Active Pokémon can't be."""
+    t, o = mt.t, 1 - p
+    if not t.zone(p, "active") or not t.zone(o, "active"):
+        return None
+    a = t.zone(p, "active")[0]
+    if mt.knocks_out(a, t.zone(o, "active")[0]):
+        return None
+    targets = [x for x in t.zone(o, "bench") if mt.knocks_out(a, x)]
+    from .battle import prize_value
+    return max(targets, key=lambda x: prize_value(mt.raw(x)), default=None)
+
+
+def gust_worth(mt, p, m, card):
+    from .battle import prize_value
+    x = gust_target(mt, p)
+    return 3.0 * prize_value(mt.raw(x)) if x else None
+
+
+def do_gust(mt, p, m, card):
+    t, o = mt.t, 1 - p
+    x = gust_target(mt, p)
+    with t.step(f"{t.names[p]} brings {mt.name(x)} into {t.names[o]}'s Active Spot.", p):
+        t.swap(t.zone(o, "active")[0], x)
+
+
+def do_switch_out(mt, p, m, card):
+    t, o = mt.t, 1 - p
+    if not t.zone(o, "bench") or not t.zone(o, "active"):
+        return
+    b = switch_pick(mt, o)          # the opponent picks their best
+    with t.step(f"{t.names[o]} switches {mt.name(t.zone(o, 'active')[0])} out for {mt.name(b)}.", o):
+        t.swap(t.zone(o, "active")[0], b)
+
+
+def rod_cards(mt, p):
+    return [x for x in mt.t.zone(p, "discard") if mt.is_pokemon(x) or is_basic_energy(mt.raw(x))]
+
+
+def rod_worth(mt, p, m, card):
+    k = min(int(m.group(1)), len(rod_cards(mt, p)))
+    return k * (0.8 if len(mt.t.zone(p, "deck")) < 15 else 0.3) if k >= 2 else None
+
+
+def do_rod(mt, p, m, card):
+    t = mt.t
+    got = pick(mt, p, rod_cards(mt, p), int(m.group(1)))
+    with t.step(f"{t.names[p]} shuffles {', '.join(mt.name(x) for x in got)} from their discard pile into their deck.", p):
+        for x in got:
+            t.move(x, "deck")
+        t.shuffle(p)
+
+
+def trim_worth(mt, p, m, card):
+    extra = len(mt.t.zone(1 - p, "hand")) - int(m.group(1))
+    return 0.8 * extra if extra > 1 else None
+
+
+def do_trim(mt, p, m, card):
+    t, o = mt.t, 1 - p
+    hand = t.zone(o, "hand")
+    gone = sorted(hand, key=lambda x: need(mt, o, x))[:max(0, len(hand) - int(m.group(1)))]
+    with t.step(f"{t.names[o]} discards {', '.join(mt.name(x) for x in gone)}.", o):
+        for x in gone:
+            t.move(x, "discard")
+
+
+ZERO = lambda *a: 0.0
+SEARCH = r"Search your deck for (up to (\d+)|a|an) (.+?)"
+EFFECTS = [  # (pattern, worth, do, played just before attacking)
+    (r"You can use this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
+    (r"Draw (\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, int(m.group(1)), hand_left(mt, p, c)), do_draw, False),
+    (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
+    (r"Discard your hand and draw (\d+) cards\.",
+     lambda mt, p, m, c: less(draw_worth(mt, p, int(m.group(1)), 0), sum(need(mt, p, x) for x in mt.t.zone(p, "hand") if x is not c) / 4),
+     do_discard_hand_draw, False),
+    (r"Shuffle your hand into your deck\. Then, draw (\d+) cards\.(?: If you have exactly (\d+) Prize cards remaining, draw (\d+) cards instead\.)?",
+     lambda mt, p, m, c: less(draw_worth(mt, p, shuffle_draw_n(mt, p, m), 0), hand_left(mt, p, c) * 0.8), do_shuffle_hand_draw, False),
+    (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
+    (SEARCH + r", reveal (?:it|them), and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
+    (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
+     look_worth, do_look, False),
+    (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
+     r"\{\3\} Pokémon in any way you like\. Shuffle the other cards back into your deck\.", generator_worth, do_generator, False),
+    (r"Switch your Active Pokémon with 1 of your Benched Pokémon\.", switch_worth, do_switch, True),
+    (r"Switch in 1 of your opponent's Benched Pokémon to the Active Spot\.", gust_worth, do_gust, True),
+    (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)", ZERO, do_switch_out, False),
+    (r"Shuffle up to (\d+) in any combination of Pokémon and Basic Energy cards from your discard pile into your deck\.", rod_worth, do_rod, False),
+    (r"Your opponent discards cards from their hand until they have (\d+) cards in their hand\.", trim_worth, do_trim, False),
+]
+EFFECTS = [(re.compile(pat), worth, do, late) for pat, worth, do, late in EFFECTS]
+
+TOOLS = [  # (pattern, kind, ...): HP or damage a Tool gives the Pokémon it's attached to
+    (re.compile(r"The Basic Pokémon this card is attached to gets \+(\d+) HP\."), "hp"),
+    (re.compile(r"Attacks used by the Pokémon this card is attached to do (\d+) more damage to your opponent's Active Pokémon ex "
+                r"\(before applying Weakness and Resistance\)\."), "ex damage"),
+]
+
+_plans = {}
+
+
+def plan(raw):
+    """[(effect, match)] covering all of a Trainer's text, or None if some of it isn't played."""
+    key = raw.get("id")
+    if key not in _plans:
+        text, out = (raw.get("effect") or "").strip(), []
+        if raw.get("trainerType") == "Tool":
+            out = [((pat, kind), m) for pat, kind in TOOLS if (m := pat.fullmatch(text))]
+        else:
+            while text:
+                for eff in EFFECTS:
+                    if m := eff[0].match(text):
+                        out.append((eff, m))
+                        text = text[m.end():].strip()
+                        break
+                else:
+                    out = None
+                    break
+        _plans[key] = out or None
+    return _plans[key]
+
+
+def worth(mt, p, card):
+    """What playing this Item or Supporter is worth now; None if it can't be played."""
+    total = 0.0
+    for (_, w, _, _), m in plan(mt.raw(card)) or [(None, None)]:
+        if w is None:
+            return None
+        v = w(mt, p, m, card)
+        if v is None:
+            return None
+        total += v
+    return total
+
+
+def is_late(raw):
+    return any(eff[3] for eff, _ in plan(raw) or [])
+
+
+def play(mt, p, card):
+    t = mt.t
+    with t.step(f"{t.names[p]} plays {mt.name(card)}.", p):
+        t.move(card, "discard")
+    for (_, _, do, _), m in plan(mt.raw(card)):
+        do(mt, p, m, card)
+
+
+def tool_effects(mt, piece):
+    """(kind, match) for each Tool attached to `piece` that is played."""
+    for x in piece.attached:
+        if mt.raw(x).get("trainerType") == "Tool":
+            for (_, kind), m in plan(mt.raw(x)) or []:
+                yield kind, m
+
+
+def tool_hp(mt, piece):
+    return sum(int(m.group(1)) for kind, m in tool_effects(mt, piece) if kind == "hp" and mt.is_basic(piece))
+
+
+def tool_damage(mt, attacker, defender):
+    ex = re.search(r"\bex$", mt.name(defender))
+    return sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker) if kind == "ex damage" and ex)
