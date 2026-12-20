@@ -233,7 +233,9 @@ def to_rules(raw, prior_stage=None):
         for a in raw.get("attacks") or []:
             # A Colorless-only attack gets an empty cost: any Energy pays it
             needs = {TYPE_SYMBOL[t] for t in a.get("cost") or [] if t in TYPE_SYMBOL}
-            rules.costs.append(Cost(a.get("name", "Attack"), needs))
+            from .turns import damage_of        # turns imports this module
+            n = len(a.get("cost") or [])
+            rules.costs.append(Cost(a.get("name", "Attack"), needs, n, damage_of(a, n)))
     if raw.get("category") == "Energy":
         rules.provides = Provides(energy_provides(raw))
     # A card that uses a Basic {X} Energy (search for it, attach it, count it) still plays without one, so it is an
