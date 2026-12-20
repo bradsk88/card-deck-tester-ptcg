@@ -210,7 +210,7 @@ def to_rules(raw, prior_stage=None):
             routes.append(Route(
                 [Condition(Selector.of(name=prior_stage), prior_stage), Condition(Selector.of(name="Rare Candy"), "Rare Candy")],
                 note=f"{name} has no {prev} in the deck; it relies on Rare Candy from {prior_stage}."))
-        rules.requirements.append(Requirement("evolves from", routes, ratio=True, leads_to="Evolves into"))
+        rules.requirements.append(Requirement("evolves from", routes, ratio=True, leads_to="Evolves into", comes_from="Evolves from"))
 
     # --- Group synergy ("Team Rocket's", "Ethan's", ...) ------------------------------
     for g in sorted(group_refs(raw)):
