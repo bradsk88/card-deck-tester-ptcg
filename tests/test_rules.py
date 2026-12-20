@@ -179,7 +179,12 @@ def test_energy_coverage():
 def test_basic_energy_search():
     search = trainer("t-5", "Earthen Vessel", "Search your deck for up to 2 Basic {F} Energy cards.")
     r = run(padded([(pokemon("p-1", "Abra"), 4), (search, 2)]))
-    assert "Earthen Vessel uses Basic {F} Energy, but the deck has none." in msgs(r, "warning")
+    assert not msgs(r, rule="want")          # it still plays without one: an opportunity, not a warning
+    r = run(padded([(pokemon("p-1", "Abra"), 4), (search, 2)]), owned=[basic_energy("e-6", "Fighting")], owned_qty={"e-6": 4})
+    assert "e-6" in [s["card_id"] for s in r["suggestions"]]
+    torch = trainer("t-6", "Blowtorch", "You can use this card only if you discard a Basic {R} Energy card from your hand.")
+    r = run(padded([(pokemon("p-1", "Abra"), 4), (torch, 1)]))
+    assert "Blowtorch can only be used by discarding a Basic {R} Energy, but the deck has none." in msgs(r, "warning")
 
 
 def test_ownership():

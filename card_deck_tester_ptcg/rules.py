@@ -236,9 +236,15 @@ def to_rules(raw, prior_stage=None):
             rules.costs.append(Cost(a.get("name", "Attack"), needs))
     if raw.get("category") == "Energy":
         rules.provides = Provides(energy_provides(raw))
+    # A card that uses a Basic {X} Energy (search for it, attach it, count it) still plays without one, so it is an
+    # opportunity: owned copies are suggested. Only a card usable solely by discarding one ("only if you discard",
+    # "must discard") is flagged when the deck has none.
+    must = set(re.findall(r"(?:only if you discard|must discard) an? Basic \{([GRWLPFDMY])\} Energy", text))
     for sym in sorted(set(re.findall(r"Basic \{([GRWLPFDMY])\} Energy", text))):
         rules.wants.append(Want(Selector.of(tags=["basic-energy"], types=sym),
-                                f"{{card}} uses Basic {{{{{sym}}}}} Energy, but the deck has none."))
+                                f"{{card}} can only be used by discarding a Basic {{{{{sym}}}}} Energy, but the deck has none."
+                                if sym in must else f"{{card}} works with Basic {{{{{sym}}}}} Energy.",
+                                level="warning" if sym in must else None))
     return rules
 
 
