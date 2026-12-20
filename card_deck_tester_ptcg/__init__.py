@@ -15,6 +15,7 @@ class PokemonTCG(Game):
     limits = rules.LIMITS
     tallies = rules.TALLIES
     opening_hand = rules.OPENING_HAND
+    any_resource = "accepts any energy"
 
     def __init__(self):
         super().__init__()
