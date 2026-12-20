@@ -141,3 +141,113 @@ def test_bravery_charm_adds_hp_to_a_basic():
     pk = next(x for x in t.pieces.values() if x.card.id == "Embling")
     pk.attached = [next(x for x in t.pieces.values() if x.card.id == "Bravery Charm")]
     assert m.hp(pk) == 110
+
+
+# --- A person plays seat 0 (Table.choose) ------------------------------------------------
+
+def live(deck_a, deck_b, choices, seed=1):
+    """Replay the game with seat 0's `choices` so far, up to the next one needed (t.pending) or the end."""
+    from card_deck_tester.battle import Pending
+    raws = {r["id"]: r for r in deck_a + deck_b}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(r) for r in deck_a], [card(r) for r in deck_b]], ["You", "AI"], seed)
+    t.humans, t.choices = {0}, list(choices)
+    try:
+        Match(t, raws).play()
+    except Pending:
+        pass
+    return t
+
+
+def enabled(t):
+    return [o["id"] for o in t.pending["options"] if not o.get("off")]
+
+
+def off(t, id_):
+    return next(o.get("off") for o in t.pending["options"] if o["id"] == id_)
+
+
+def test_a_person_picks_their_active_and_bench():
+    deck = [EMBER] * 20 + [FIRE] * 20
+    t = live(deck, deck, [])
+    assert t.pending["prompt"] == "Choose your Active Pokémon"
+    basics = [x for x in t.zone(0, "hand") if x.card.id == "Embling"]
+    assert {o["id"] for o in t.pending["options"]} == {f"active:{x.uid}" for x in basics}
+    pick = basics[-1]
+    t = live(deck, deck, [f"active:{pick.uid}"])
+    assert [x.uid for x in t.zone(0, "active")] == [pick.uid] and t.pending["prompt"] == "Put Basic Pokémon on your Bench"
+    assert enabled(t) == [f"bench:{x.uid}" for x in basics[:-1]] + ["done"]
+    t = live(deck, deck, [f"active:{pick.uid}", "done"])
+    assert t.zone(0, "bench") == [] and len(t.zone(0, "prizes")) == 6 and t.pending["prompt"] == "Your turn"
+
+
+def turn_start(deck_a, deck_b, seed=1):
+    """Choices that set up (first Basic Active, empty Bench) and reach seat 0's first turn."""
+    t = live(deck_a, deck_b, [], seed)
+    choices = [t.pending["options"][0]["id"], "done"]
+    return choices, live(deck_a, deck_b, choices, seed)
+
+
+def test_turn_options_say_why_a_move_is_off():
+    mystery = {"id": "Odd Gadget", "name": "Odd Gadget", "category": "Trainer", "trainerType": "Item",
+               "effect": "Do something nobody has written a rule for."}
+    deck = [EMBER] * 15 + [FIRE] * 15 + [mystery] * 10
+    for seed in range(1, 30):        # a seed where seat 0 goes first and holds Energy and the gadget
+        choices, t = turn_start(deck, deck, seed)
+        hand = t.zone(0, "hand")
+        if t.turn == 1 and any(x.card.id == "Fire Energy" for x in hand) and any(x.card.id == "Odd Gadget" for x in hand):
+            break
+    else:
+        raise AssertionError("no seed found")
+    a = t.zone(0, "active")[0]
+    assert off(t, "attack:0") == "The player going first can't attack on their first turn"
+    gadget = next(x for x in t.zone(0, "hand") if x.card.id == "Odd Gadget")
+    assert off(t, f"trainer:{gadget.uid}") == "Not played yet"
+    e = next(x for x in t.zone(0, "hand") if x.card.id == "Fire Energy")
+    t = live(deck, deck, choices + [f"energy:{e.uid}:{a.uid}"], seed)
+    assert [x.card.id for x in t.pieces[a.uid].attached] == ["Fire Energy"]
+    assert all(o.get("off") == "You already attached Energy this turn" for o in t.pending["options"] if o["id"].startswith("energy:"))
+    t = live(deck, deck, choices + [f"energy:{e.uid}:{a.uid}", "end"], seed)
+    assert t.pending["prompt"] == "Your turn" and t.turn == 3          # the AI played turn 2
+    assert not off(t, "attack:0")
+
+
+def test_a_person_plays_a_whole_game_by_replaying_their_choices():
+    deck = [EMBER] * 10 + [BLAZE] * 6 + [NEST] * 4 + [RESEARCH] * 4 + [FIRE] * 16
+    order = ("evolve:", "energy:", "trainer:", "bench:", "attack:", "active:", "done", "end")
+    choices, t = [], live(deck, deck, [])
+    for _ in range(500):
+        if t.pending is None:
+            break
+        ids = enabled(t)
+        choices.append(next(i for k in order for i in ids if i.startswith(k)))
+        t = live(deck, deck, choices)
+    assert t.pending is None and t.reason and t.used == len(choices)
+    assert any(s["log"].startswith("You evolves") for s in t.steps) and any("You plays" in s["log"] for s in t.steps)
+    for p in (0, 1):                                    # still every card somewhere
+        assert sum(len(z) for z in t.players[p].values()) + sum(len(x.attached) + len(x.under) for z in t.players[p].values() for x in z) == 40
+
+
+def test_a_person_picks_their_new_active_after_a_knock_out():
+    weak = mon("Twig", 10, types=("Grass",), attacks=[("Poke", ["Grass"], "10", None)])
+    deck_a = [weak] * 20 + [FIRE] * 20
+    deck_b = [EMBER] * 20 + [FIRE] * 20
+    for seed in range(1, 40):
+        t = live(deck_a, deck_b, [], seed)
+        choices = [t.pending["options"][0]["id"]]
+        t = live(deck_a, deck_b, choices, seed)
+        bench = [o["id"] for o in t.pending["options"] if o["id"].startswith("bench:")]
+        if len(bench) < 2:
+            continue
+        choices += bench[:2] + ["done"]
+        t = live(deck_a, deck_b, choices, seed)
+        while t.pending and t.pending["prompt"] == "Your turn":
+            choices.append("end")
+            t = live(deck_a, deck_b, choices, seed)
+        if t.pending and t.pending["prompt"] == "Choose your new Active Pokémon":
+            break
+    else:
+        raise AssertionError("no seed found")
+    pick = t.pending["options"][-1]["id"]
+    t = live(deck_a, deck_b, choices + [pick], seed)
+    assert t.zone(0, "active")[0].uid == int(pick.split(":")[1])

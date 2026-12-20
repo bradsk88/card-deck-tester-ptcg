@@ -214,11 +214,18 @@ class Match:
                     t.draw(p, mulligans[1 - p])
         for p in players:
             basics = sorted((x for x in t.zone(p, "hand") if self.is_basic(x)), key=self.setup_rank)
-            with t.step(f"{t.names[p]} puts {self.name(basics[0])} in the Active Spot.", p):
-                t.move(basics[0], "active")
-                t.played(basics[0])
-                basics[0].state["in"] = 0
-            self.bench_basics(p, basics[1:])
+            pick = t.choose(p, "Choose your Active Pokémon", [
+                {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "uids": [x.uid]} for x in basics])
+            first_up = t.pieces[int(pick.split(":")[1])] if pick else basics[0]
+            with t.step(f"{t.names[p]} puts {self.name(first_up)} in the Active Spot.", p):
+                t.move(first_up, "active")
+                t.played(first_up)
+                first_up.state["in"] = 0
+            rest = [x for x in basics if x is not first_up]
+            if p in t.humans:
+                self.setup_bench(p, rest)
+            else:
+                self.bench_basics(p, rest)
             with t.step(f"{t.names[p]} sets aside {PRIZES} Prize cards.", p):
                 t.draw(p, PRIZES, dst="prizes")
         p = first
@@ -231,6 +238,11 @@ class Match:
                 return t.end(1 - p, f"{t.names[p]} can't draw a card, so {t.names[1 - p]} wins.")
             with t.step(f"{t.names[p]} draws a card.", p):
                 t.draw(p)
+            if p in t.humans:
+                if self.human_turn(p):
+                    return
+                p = 1 - p
+                continue
             self.play_trainers(p, late=False)
             self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)])
             if t.turn > 2:
@@ -373,7 +385,11 @@ class Match:
         ready = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
         if not self.ready_damage(ready):
             return
-        a = active[0]
+        self.do_retreat(p, active[0], ready)
+
+    def do_retreat(self, p, a, ready):
+        t = self.t
+        cost = int(self.raw(a).get("retreat") or 0)
         paid = f" (discarding {self.plural(cost, 'Energy')})" if cost else ""
         with t.step(f"{t.names[p]} retreats {self.name(a)}{paid} and sends out {self.name(ready)}.", p):
             for e in [x for x in a.attached if self.raw(x).get("category") == "Energy"][:cost]:
@@ -397,7 +413,15 @@ class Match:
         choices = [c for c in choices if c[0][1] > 0]
         if not choices:
             return False
-        atk = max(choices, key=lambda c: c[0])[1]
+        return self.strike(p, max(choices, key=lambda c: c[0])[1])
+
+    def strike(self, p, atk):
+        """The Active Pokémon uses `atk` on the opponent's: damage, effects, a Knock Out, Prize cards, the next
+        Active Pokémon. -> True if the game ended."""
+        t = self.t
+        o = 1 - p
+        a, d = t.zone(p, "active")[0], t.zone(o, "active")[0]
+        n = len(self.energies(a))
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             t.hit(a, d)
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
@@ -422,6 +446,125 @@ class Match:
             t.end(p, f"{t.names[o]} has no Pokémon left in play, so {t.names[p]} wins.")
             return True
         nxt = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
+        pick = t.choose(o, "Choose your new Active Pokémon", [
+            {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "uids": [x.uid]} for x in bench])
+        if pick:
+            nxt = t.pieces[int(pick.split(":")[1])]
         with t.step(f"{t.names[o]} sends out {self.name(nxt)}.", o):
             t.move(nxt, "active")
         return False
+
+    # --- A person's turn (Table.choose) -------------------------------------------------
+
+    def setup_bench(self, p, basics):
+        """Before the game: the person puts Basic Pokémon from their hand on the Bench, one at a time, until Done."""
+        t = self.t
+        while True:
+            room = BENCH_SIZE - len(t.zone(p, "bench"))
+            opts = [{"id": f"bench:{x.uid}", "label": f"Bench {self.name(x)}", "uids": [x.uid],
+                     **({"off": "Your Bench is full"} if room <= 0 else {})} for x in basics]
+            pick = t.choose(p, "Put Basic Pokémon on your Bench", opts + [{"id": "done", "label": "Done", "uids": []}])
+            if pick == "done":
+                return
+            x = t.pieces[int(pick.split(":")[1])]
+            basics = [y for y in basics if y is not x]
+            self.bench_basics(p, [x])
+
+    def turn_options(self, p, energy_done, retreated):
+        """Every move the person could make now, each with "off" (why not) when the rules don't allow it yet."""
+        t = self.t
+        hand = t.zone(p, "hand")
+        active, bench = t.zone(p, "active"), t.zone(p, "bench")
+        in_play = active + bench
+        room = BENCH_SIZE - len(bench)
+        opts = []
+
+        def add(id_, label, uids, off=None, **more):
+            opts.append({"id": id_, "label": label, "uids": [x.uid for x in uids], **({"off": off} if off else {}), **more})
+
+        for x in hand:
+            raw = self.raw(x)
+            if self.is_basic(x):
+                add(f"bench:{x.uid}", f"Bench {self.name(x)}", [x], None if room > 0 else "Your Bench is full")
+            elif self.is_pokemon(x):
+                for pk in in_play:
+                    if raw.get("evolveFrom") != self.name(pk):
+                        continue
+                    off = ("No evolving on either player's first turn" if t.turn <= 2 else
+                           f"{self.name(pk)} came into play this turn" if pk.state.get("in", 0) >= t.turn else None)
+                    add(f"evolve:{x.uid}:{pk.uid}", f"Evolve {self.name(pk)} into {self.name(x)}", [x, pk], off)
+            elif raw.get("category") == "Energy":
+                for pk in in_play:
+                    add(f"energy:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk],
+                        "You already attached Energy this turn" if energy_done else None)
+            elif raw.get("trainerType") == "Tool":
+                known = trainers.plan(raw)
+                kinds = {kind for (_, kind), _ in known or []}
+                for pk in in_play:
+                    off = ("Not played yet" if not known else
+                           f"{self.name(pk)} already has a Tool" if any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached) else
+                           "Only goes on a Basic Pokémon" if "hp" in kinds and not self.is_basic(pk) else None)
+                    add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off)
+            elif raw.get("trainerType") in ("Item", "Supporter"):
+                supporter = raw["trainerType"] == "Supporter"
+                off = ("Not played yet" if not trainers.plan(raw) else
+                       "No Supporter on the first turn" if supporter and t.turn == 1 else
+                       "You already played a Supporter this turn" if supporter and self.supporter_turn == t.turn else
+                       "Can't be played now" if trainers.worth(self, p, x) is None else None)
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, note="Its choices are made for you for now")
+            elif raw.get("trainerType"):
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], "Not played yet")
+        if active:
+            a = active[0]
+            cost = int(self.raw(a).get("retreat") or 0)
+            for pk in bench:
+                off = ("You already retreated this turn" if retreated else
+                       f"Retreating needs {self.plural(cost, 'Energy')}" if len(self.energies(a)) < cost else None)
+                paid = f" (discard {self.plural(cost, 'Energy')})" if cost else ""
+                add(f"retreat:{pk.uid}", f"Retreat {self.name(a)} for {self.name(pk)}{paid}", [a, pk], off)
+            payable = self.payable(a)
+            for i, atk in enumerate(self.attacks(a)):
+                dmg = atk.get("damage")
+                off = ("The player going first can't attack on their first turn" if t.turn == 1 else
+                       "The opponent has no Active Pokémon" if not t.zone(1 - p, "active") else
+                       None if atk in payable else
+                       f"{self.name(a)} can't use it this turn" if can_pay(atk.get("cost") or [], self.energies(a)) else
+                       "Needs more Energy")
+                note = None if effect_played(atk) else "Its other effect isn't played yet"
+                add(f"attack:{i}", f"{atk.get('name')}{f' ({dmg})' if dmg else ''}", [a], off,
+                    **({"note": note} if note else {}))
+        add("end", "End turn", [])
+        return opts
+
+    def human_turn(self, p):
+        """The person's moves this turn, in any order, until an attack or End turn. -> True if the game ended."""
+        t = self.t
+        energy_done = retreated = False
+        while True:
+            pick = t.choose(p, "Your turn", self.turn_options(p, energy_done, retreated))
+            kind, *ids = pick.split(":")
+            if kind == "end":
+                return False
+            if kind == "attack":
+                return self.strike(p, self.attacks(t.zone(p, "active")[0])[int(ids[0])])
+            x = t.pieces[int(ids[0])]
+            pk = t.pieces[int(ids[1])] if len(ids) > 1 else None
+            if kind == "bench":
+                self.bench_basics(p, [x])
+            elif kind == "evolve":
+                with t.step(f"{t.names[p]} evolves {self.name(pk)} into {self.name(x)}.", p):
+                    t.stack(x, pk)
+                    t.played(x)
+                    x.state["in"] = t.turn
+            elif kind in ("energy", "tool"):
+                with t.step(f"{t.names[p]} attaches {self.name(x)} to {self.name(pk)}.", p):
+                    t.attach(x, pk)
+                    t.played(x)
+                energy_done = energy_done or kind == "energy"
+            elif kind == "trainer":
+                if self.raw(x).get("trainerType") == "Supporter":
+                    self.supporter_turn = t.turn
+                trainers.play(self, p, x)
+            elif kind == "retreat":
+                self.do_retreat(p, t.zone(p, "active")[0], x)
+                retreated = True
