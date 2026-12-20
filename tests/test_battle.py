@@ -251,3 +251,58 @@ def test_a_person_picks_their_new_active_after_a_knock_out():
     pick = t.pending["options"][-1]["id"]
     t = live(deck_a, deck_b, choices + [pick], seed)
     assert t.zone(0, "active")[0].uid == int(pick.split(":")[1])
+
+
+# --- "If <condition>, this attack does nothing." -------------------------------------------
+
+CRAMORANT = mon("Hop's Cramorant", 110, types=("Colorless",), attacks=[("Fickle Spitting", ["Colorless"], "120",
+                "If your opponent doesn't have exactly 3 or 4 Prize cards remaining, this attack does nothing.")])
+HAWLUCHA = mon("Hawlucha", 70, types=("Fighting",), attacks=[("Flying Press", ["Colorless"], "130",
+               "If your opponent's Active Pokémon isn't a Pokémon-EX, this attack does nothing.")])
+PRIMEAPE = mon("Primeape", 90, types=("Fighting",), attacks=[("Frenzy", ["Colorless"], "100",
+               "If this Pokémon isn't Confused, this attack does nothing.")])
+COLORLESS = energy("Colorless")
+
+
+def face_off(attacker, defender, prizes_left=6):
+    """A table with `attacker` Active (one Energy on it) against `defender`, the opponent holding `prizes_left`."""
+    raws = {r["id"]: r for r in (attacker, defender, COLORLESS, EMBER)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(attacker), card(COLORLESS)], [card(defender)] + [card(EMBER)] * prizes_left], ["A", "B"], 1)
+    a, e = t.zone(0, "deck")
+    d, *prizes = t.zone(1, "deck")
+    t.move(a, "active"); t.attach(e, a); t.move(d, "active")
+    for x in prizes:
+        t.move(x, "prizes")
+    t.turn = 3
+    return t, Match(t, raws), a, d
+
+
+def test_fickle_spitting_does_nothing_unless_the_opponent_has_3_or_4_prizes():
+    for left, hits in ((6, False), (5, False), (4, True), (3, True), (2, False)):
+        t, mt, a, d = face_off(CRAMORANT, mon("Big", 300), left)
+        why = mt.does_nothing(a, mt.attacks(a)[0])
+        assert (why is None) == hits, left
+        assert mt.ready_damage(a) == (120 if hits else 0)
+        mt.attack(0)        # the AI uses it only when it does something
+        assert d.marks == (120 if hits else 0)
+    t, mt, a, d = face_off(CRAMORANT, mon("Big", 300), 6)
+    assert mt.does_nothing(a, mt.attacks(a)[0]) == "your opponent has 6 Prize cards left"
+    mt.strike(0, mt.attacks(a)[0])                     # used anyway (a person may): no damage, said why
+    assert d.marks == 0 and logs(t)[-1] == "Hop's Cramorant uses Fickle Spitting, which does nothing: your opponent has 6 Prize cards left."
+
+
+def test_flying_press_only_hits_a_pokemon_ex_and_frenzy_needs_confusion():
+    t, mt, a, d = face_off(HAWLUCHA, mon("Big", 300))
+    assert mt.does_nothing(a, mt.attacks(a)[0]) == "the opponent's Active Pokémon isn't a Pokémon-EX"
+    t, mt, a, d = face_off(HAWLUCHA, mon("Mewtwo-EX", 300))
+    assert mt.does_nothing(a, mt.attacks(a)[0]) is None
+    t, mt, a, d = face_off(PRIMEAPE, mon("Big", 300))
+    assert "isn't Confused" in mt.does_nothing(a, mt.attacks(a)[0]) and mt.ready_damage(a) == 0
+
+
+def test_a_persons_attack_button_says_when_it_does_nothing():
+    t, mt, a, d = face_off(CRAMORANT, mon("Big", 300), 6)
+    attack = next(o for o in mt.turn_options(0, False, False) if o["id"] == "attack:0")
+    assert not attack.get("off") and attack["note"] == "Does nothing now: your opponent has 6 Prize cards left"
+    assert effect_played(mt.attacks(a)[0])

@@ -35,6 +35,11 @@ TARGET, PRIZE = "solo-target", "solo-prize"
 SOLO_RAWS = {TARGET: {"name": "Practice target", "category": "Pokemon", "stage": "Basic", "hp": 100000},
              PRIZE: {"name": "Prize card", "category": "Trainer"}}
 NUM = r"(\d+|a)"
+# "If <condition>, this attack does nothing." conditions the game state can answer (see Match.does_nothing)
+PRIZE_IF = re.compile(r"If (your opponent|you) (doesn't have|don't have|has|have) (exactly )?(\d+)(?: or (\d+))?( or more| or fewer| or less)? Prize cards? "
+                      r"remaining, this attack does nothing\.")
+NOT_EX_IF = re.compile(r"If your opponent's Active Pokémon isn't a Pokémon-EX, this attack does nothing\.")
+NOT_CONFUSED_IF = re.compile(r"If this Pokémon isn't Confused, this attack does nothing\.")
 LOCK = re.compile(r"During your next turn, this Pokémon can't (?:attack|use ([\w'’ -]+))\.")
 DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+) )?Energy from this Pokémon\.")
 PLAYED = [re.compile(x) for x in (
@@ -42,7 +47,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
-    r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD]
+    r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF]
 
 
 def coins(s):
@@ -141,7 +146,26 @@ class Match:
     def ready_damage(self, piece):
         """The best expected damage it can do now (0 if no attack is paid for)."""
         n = len(self.energies(piece))
-        return max((expected_damage(a, n) for a in self.payable(piece)), default=0)
+        return max((expected_damage(a, n) for a in self.payable(piece) if not self.does_nothing(piece, a)), default=0)
+
+    def does_nothing(self, a, atk):
+        """Why `a`'s attack `atk` does nothing now, by its own text (e.g. a Prize card count), or None."""
+        t, text, p = self.t, atk.get("effect") or "", a.owner
+        if m := PRIZE_IF.search(text):
+            who = 1 - p if m.group(1) == "your opponent" else p
+            n, wanted = len(t.zone(who, "prizes")), {int(m.group(4))} | ({int(m.group(5))} if m.group(5) else set())
+            more, fewer = m.group(6) == " or more", m.group(6) in (" or fewer", " or less")
+            holds = (n >= min(wanted)) if more else (n <= max(wanted)) if fewer else n in wanted
+            if holds != m.group(2).endswith("t have"):   # the "If ..." part is true
+                whose = "your opponent has" if who != p else "you have"
+                return f"{whose} {self.plural(n, 'Prize card')} left"
+        if NOT_EX_IF.search(text):
+            d = t.zone(1 - p, "active")
+            if not d or not re.search(r"[- ]EX$", self.name(d[0])):
+                return "the opponent's Active Pokémon isn't a Pokémon-EX"
+        if NOT_CONFUSED_IF.search(text):
+            return "it isn't Confused (Special Conditions aren't played yet)"
+        return None
 
     def best_attack_need(self, piece, extra=()):
         """(Energy still needed for its strongest attack, that attack's damage), with `extra` attached too."""
@@ -169,6 +193,8 @@ class Match:
 
     def damage(self, a, d, atk, n, flip):
         """Damage before Weakness and Resistance, with the attacker's Tools."""
+        if self.does_nothing(a, atk):
+            return 0
         base = attack_damage(atk, n, flip)
         return base + trainers.tool_damage(self, a, d) if base else base
 
@@ -422,6 +448,11 @@ class Match:
         o = 1 - p
         a, d = t.zone(p, "active")[0], t.zone(o, "active")[0]
         n = len(self.energies(a))
+        if why := self.does_nothing(a, atk):
+            with t.step(f"{self.name(a)} uses {atk.get('name')}, which does nothing: {why}.", p):
+                t.hit(a, d)
+                self.after_effects(a, atk)
+            return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             t.hit(a, d)
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
@@ -530,7 +561,8 @@ class Match:
                        None if atk in payable else
                        f"{self.name(a)} can't use it this turn" if can_pay(atk.get("cost") or [], self.energies(a)) else
                        "Needs more Energy")
-                note = None if effect_played(atk) else "Its other effect isn't played yet"
+                why = self.does_nothing(a, atk)
+                note = f"Does nothing now: {why}" if why else None if effect_played(atk) else "Its other effect isn't played yet"
                 add(f"attack:{i}", f"{atk.get('name')}{f' ({dmg})' if dmg else ''}", [a], off,
                     **({"note": note} if note else {}))
         add("end", "End turn", [])
