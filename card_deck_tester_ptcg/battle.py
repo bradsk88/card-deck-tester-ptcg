@@ -502,7 +502,8 @@ class Match:
             self.bench_basics(p, [x])
 
     def turn_options(self, p, energy_done, retreated):
-        """Every move the person could make now, each with "off" (why not) when the rules don't allow it yet."""
+        """Every move the person could make now, each with "off" (why not) when the rules don't allow it yet. A move onto
+        another card (uids: [the card, its target]) has a "group": the page shows a group as the targets to pick from."""
         t = self.t
         hand = t.zone(p, "hand")
         active, bench = t.zone(p, "active"), t.zone(p, "bench")
@@ -523,11 +524,11 @@ class Match:
                         continue
                     off = ("No evolving on either player's first turn" if t.turn <= 2 else
                            f"{self.name(pk)} came into play this turn" if pk.state.get("in", 0) >= t.turn else None)
-                    add(f"evolve:{x.uid}:{pk.uid}", f"Evolve {self.name(pk)} into {self.name(x)}", [x, pk], off)
+                    add(f"evolve:{x.uid}:{pk.uid}", f"Evolve {self.name(pk)} into {self.name(x)}", [x, pk], off, group="Evolve")
             elif raw.get("category") == "Energy":
                 for pk in in_play:
                     add(f"energy:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk],
-                        "You already attached Energy this turn" if energy_done else None)
+                        "You already attached Energy this turn" if energy_done else None, group="Attach to")
             elif raw.get("trainerType") == "Tool":
                 known = trainers.plan(raw)
                 kinds = {kind for (_, kind), _ in known or []}
@@ -535,7 +536,7 @@ class Match:
                     off = ("Not played yet" if not known else
                            f"{self.name(pk)} already has a Tool" if any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached) else
                            "Only goes on a Basic Pokémon" if "hp" in kinds and not self.is_basic(pk) else None)
-                    add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off)
+                    add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off, group="Attach to")
             elif raw.get("trainerType") in ("Item", "Supporter"):
                 supporter = raw["trainerType"] == "Supporter"
                 off = ("Not played yet" if not trainers.plan(raw) else
@@ -552,7 +553,7 @@ class Match:
                 off = ("You already retreated this turn" if retreated else
                        f"Retreating needs {self.plural(cost, 'Energy')}" if len(self.energies(a)) < cost else None)
                 paid = f" (discard {self.plural(cost, 'Energy')})" if cost else ""
-                add(f"retreat:{pk.uid}", f"Retreat {self.name(a)} for {self.name(pk)}{paid}", [a, pk], off)
+                add(f"retreat:{pk.uid}", f"Retreat {self.name(a)} for {self.name(pk)}{paid}", [a, pk], off, group=f"Retreat{paid}")
             payable = self.payable(a)
             for i, atk in enumerate(self.attacks(a)):
                 dmg = atk.get("damage")
