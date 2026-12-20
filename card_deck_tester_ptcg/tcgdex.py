@@ -13,6 +13,12 @@ HEADERS = {"User-Agent": "card-deck-tester-ptcg/0.1 (self-hosted)", "Accept": "a
 DROP_FIELDS = ("pricing", "variants_detailed", "boosters")
 
 
+def is_pocket(card_id):
+    """TCG Pocket (the phone game) cards share TCGdex with the paper game; their set ids are capitalised (A2b-027,
+    B2a-039, P-A-001) where paper ones are lowercase (sv01-075), and many have no image."""
+    return card_id[:1].isupper()
+
+
 class TcgdexClient:
     def __init__(self, cache):
         self.cache = cache
@@ -78,7 +84,8 @@ class TcgdexClient:
 
     async def search(self, query, limit=40):
         """Name search -> brief rows (id, localId, name, image)."""
-        return await self._get("/cards", {"name": query, "pagination:itemsPerPage": limit}) or []
+        rows = await self._get("/cards", {"name": query, "pagination:itemsPerPage": limit}) or []
+        return [r for r in rows if not is_pocket(r["id"])]
 
     async def named(self, name):
         return await self._get("/cards", {"name": f"eq:{name}"}) or []
@@ -114,6 +121,17 @@ class TcgdexClient:
                 if any(r["id"].startswith(f"{s}-") for s in set_ids):
                     return r["id"]
         return None
+
+    async def evolves_into(self, name):
+        """Names of every card whose TCGdex evolveFrom is `name` (any set, owned or not). New sets missing
+        evolveFrom aren't found this way."""
+        key = f"evolves-into:{name}"
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        names = sorted({r["name"] for r in await self._get("/cards", {"evolveFrom": f"eq:{name}"}) or [] if not is_pocket(r["id"])})
+        self.cache.set(key, names)
+        return names
 
     async def evolves_from(self, name):
         """What a card named `name` evolves from, using any printing (None if it doesn't)."""

@@ -39,6 +39,12 @@ class PokemonTCG(Game):
         # Brief rows (id, localId, name, image): enough for a result tile
         return [rules.to_card(r) for r in await self.tcgdex.search(query)]
 
+    async def leads_to_names(self, card):
+        # Every Pokémon that evolves from this one, so its popup lists the ones you don't own too
+        if card.section != "pokemon":
+            return {}
+        return {"Evolves into": await self.tcgdex.evolves_into(card.name)}
+
     async def resolve(self, name, set_name, number):
         return await self.tcgdex.resolve(name, set_name, number)
 

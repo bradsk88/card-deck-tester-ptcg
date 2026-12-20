@@ -23,6 +23,9 @@ class Client(TcgdexClient):
     async def _get(self, path, params=None):
         if path.startswith("/cards/"):
             return dict(CARDS[path.removeprefix("/cards/")])
+        if "evolveFrom" in params:
+            prev = params["evolveFrom"].removeprefix("eq:")
+            return [{"id": c["id"], "name": c["name"]} for c in CARDS.values() if c.get("evolveFrom") == prev]
         name = params["name"].removeprefix("eq:")
         return [{"id": c["id"]} for c in CARDS.values() if c["name"] == name]
 
@@ -42,3 +45,16 @@ def test_missing_evolve_from_comes_from_another_printing():
 
 def test_basic_with_no_evolving_printing_stays_basic():
     assert card("me06-068") == ("Basic", None)
+
+
+def test_evolves_into_names_every_card_listing_it_as_evolve_from():
+    client = Client(Cache())
+    assert asyncio.run(client.evolves_into("Inkay")) == ["Malamar"]
+    assert asyncio.run(client.evolves_into("Malamar")) == []
+
+
+def test_pocket_cards_are_left_out_of_search():
+    class Search(TcgdexClient):
+        async def _get(self, path, params=None):
+            return [{"id": "A2b-027", "name": "Pawmo"}, {"id": "sv01-075", "name": "Pawmo"}, {"id": "P-A-001", "name": "Potion"}]
+    assert [r["id"] for r in asyncio.run(Search(Cache()).search("Pawmo"))] == ["sv01-075"]
