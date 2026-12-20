@@ -99,8 +99,9 @@ def named_refs(raw):
 
 
 def named_want(name):
-    """The card's text names another card ("if you played Janine's Secret Art"): it wants that card."""
-    return Want(Selector.of(name=name), f"{{card}} works with {name}, but the deck has none.")
+    """The card's text names another card ("if you played Janine's Secret Art"): an opportunity, so
+    owned copies are suggested, but a deck without it isn't flagged."""
+    return Want(Selector.of(name=name), f"{{card}} works with {name}.", level=None)
 
 
 def is_basic_energy(raw):
