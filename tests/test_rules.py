@@ -7,7 +7,7 @@ import os
 import pytest
 
 from card_deck_tester_ptcg import corpus, overrides
-from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, group_tag, named_refs, resource_label,
+from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, group_tag, named_refs, play_condition_refs, play_requirement, resource_label,
                                          to_card, to_rules)
 
 
@@ -219,3 +219,17 @@ def test_named_refs():
     # a quoted name means any card with it in its name, not one card
     assert "Rotom" not in named_refs({"name": "Rotom ex", "abilities": [{"effect": 'Each of your Pokémon that has "Rotom" in its name may have 2 Tools.'}]})
     assert "Mr. Mime" in named_refs({"name": "X", "effect": "Search your deck for Mr. Mime and put it onto your Bench."})
+
+
+def test_play_condition_refs():
+    floette = {"name": "Ange Floette", "effect": "You can put this card into play only if you discard a Prism Tower in play, and you can "
+                                                 "put this card into play during the same turn you play Prism Tower.\nEach Mega Floette ex "
+                                                 "in play (both yours and your opponent's) gets +150 HP."}
+    assert play_condition_refs(floette) == ["Prism Tower"]
+    anthea = {"name": "Anthea & Concordia", "effect": "You can use this card only if you have N's Darmanitan, N's Zoroark ex, N's Vanilluxe, "
+                                                      "N's Klinklang, N's Reshiram, and N's Zekrom in play.\nSearch your deck for up to 6 cards."}
+    assert play_condition_refs(anthea) == ["N's Darmanitan", "N's Zoroark ex", "N's Vanilluxe", "N's Klinklang", "N's Reshiram", "N's Zekrom"]
+    # a kind of card, not a name: the plugin's is_card_name drops it
+    assert play_condition_refs({"name": "Glass Trumpet", "effect": "You can use this card only if you have any Tera Pokémon in play."}) == ["Tera Pokémon"]
+    req = play_requirement(["Prism Tower"])
+    assert (req.verb, [c.label for c in req.routes[0].conditions]) == ("needs", ["Prism Tower"])

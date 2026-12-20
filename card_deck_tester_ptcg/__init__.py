@@ -54,7 +54,10 @@ class PokemonTCG(Game):
         if raw.get("stage") == "Stage2" and raw.get("evolveFrom"):
             prior = await self.tcgdex.evolves_from(raw["evolveFrom"])
         out = rules.to_rules(raw, prior)
-        for name in sorted(rules.named_refs(raw)):
+        needed = [n for n in rules.play_condition_refs(raw) if await self.is_card_name(n)]
+        if needed:
+            out.requirements.append(rules.play_requirement(needed))
+        for name in sorted(rules.named_refs(raw) - set(needed)):     # a needed card is a requirement, not an opportunity
             if await self.is_card_name(name):
                 out.wants.append(rules.named_want(name))
         return overrides.fix_rules(raw, card, out)

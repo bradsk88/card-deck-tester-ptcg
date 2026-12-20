@@ -98,6 +98,28 @@ def named_refs(raw):
     return out
 
 
+# "You can use this card only if you have A, B, and C in play" / "put this card into play only if you discard a
+# Prism Tower in play": the card can't be played without those cards (sv-me: Ange Floette, Anthea & Concordia)
+PLAY_CONDITION = re.compile(r"this card(?: into play)? only if you (?:have|discard) (.+?) in play")
+
+
+def play_condition_refs(raw):
+    """Names a card's "only if you have/discard X in play" text needs, in order. The plugin keeps the ones
+    that are card names; a kind of card ("any Tera Pokémon") isn't one."""
+    out = []
+    for m in PLAY_CONDITION.finditer(card_text(raw)):
+        for part in re.split(r",\s*(?:and\s+)?|\s+and\s+", m.group(1)):
+            name = re.sub(r"^(?:an?|any|your)\s+", "", part.strip())
+            if name and name not in out:
+                out.append(name)
+    return out
+
+
+def play_requirement(names):
+    """The card can only be played with every one of `names` in play: a requirement, like evolving."""
+    return Requirement("needs", [Route([Condition(Selector.of(name=n), n) for n in names])])
+
+
 def named_want(name):
     """The card's text names another card ("if you played Janine's Secret Art"): an opportunity, so
     owned copies are suggested, but a deck without it isn't flagged."""
