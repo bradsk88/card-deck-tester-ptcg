@@ -66,6 +66,43 @@ def group_refs(raw):
     return set(GROUP_REF.findall(card_text(raw)))
 
 
+# A run of capitalised words, with "of"/"the"/"and" allowed inside: candidate card names in card text
+# ("Janine's Secret Art", "Rare Candy"). The plugin keeps only the ones TCGdex knows as card names.
+_WORD = r"(?:Mr\.|Mrs\.|Jr\.|Exp\.|[A-Z][\w'’\-é]*)"
+NAME_RUN = re.compile(rf"{_WORD}(?:\s+(?:(?:of|the|and)\s+)?{_WORD})*")
+# Game words that are capitalised in card text but are no card's name
+NOT_NAMES = {"Pokémon", "Pokemon", "Active", "Bench", "Benched", "Basic", "Energy", "Prize", "Prizes", "Trainer",
+             "Supporter", "Item", "Stadium", "Tool", "Ability", "Abilities", "Weakness", "Resistance", "Stage",
+             "Special Condition", "Special Conditions", "Poisoned", "Burned", "Asleep", "Paralyzed", "Confused",
+             "Pokémon Checkup", "Pokémon Tool", "Pokémon Tools", "Tera", "Mega Evolution", "Evolution", "Retreat",
+             "VSTAR Power", "GX", "VMAX", "VSTAR", "Rule Box", "Colorless", "Ancient", "Future", "ACE SPEC"}
+
+
+def named_refs(raw):
+    """Capitalised phrases in the card's text that may be other cards' names. A phrase that starts a
+    sentence drops its first word, which is capitalised anyway ("Switch in ...", "Once during ...").
+    A quoted name is skipped: card text quotes a name to mean every card with it in its name."""
+    text = card_text(raw)
+    out = set()
+    for m in NAME_RUN.finditer(text):
+        cand = m.group(0)
+        before = text[:m.start()].rstrip()
+        if before.endswith('"'):
+            continue                   # 'has "Rotom" in its name': any card with that word, not one card
+        if not before or before[-1] in ".!?:)•":
+            cand = cand.partition(" ")[2]
+        words = cand.split()
+        if len(cand) > 1 and cand not in NOT_NAMES and not all(w in NOT_NAMES for w in words) and words[-1] != "Energy":
+            out.add(cand)
+    out.discard(raw.get("name"))
+    return out
+
+
+def named_want(name):
+    """The card's text names another card ("if you played Janine's Secret Art"): it wants that card."""
+    return Want(Selector.of(name=name), f"{{card}} works with {name}, but the deck has none.")
+
+
 def is_basic_energy(raw):
     return raw.get("category") == "Energy" and raw.get("energyType") == "Normal"
 

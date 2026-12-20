@@ -52,4 +52,17 @@ class PokemonTCG(Game):
         prior = None
         if raw.get("stage") == "Stage2" and raw.get("evolveFrom"):
             prior = await self.tcgdex.evolves_from(raw["evolveFrom"])
-        return overrides.fix_rules(raw, card, rules.to_rules(raw, prior))
+        out = rules.to_rules(raw, prior)
+        for name in sorted(rules.named_refs(raw)):
+            if await self.is_card_name(name):
+                out.wants.append(rules.named_want(name))
+        return overrides.fix_rules(raw, card, out)
+
+    async def is_card_name(self, name):
+        """Whether some card is named exactly `name` (cached: card text repeats the same few phrases)."""
+        key = f"isname:{name}"
+        known = self.cache.get(key)
+        if known is None:
+            known = bool(await self.tcgdex.named(name))
+            self.cache.set(key, known)
+        return known

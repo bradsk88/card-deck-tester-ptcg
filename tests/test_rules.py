@@ -7,7 +7,7 @@ import os
 import pytest
 
 from card_deck_tester_ptcg import corpus, overrides
-from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, group_tag, resource_label,
+from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, group_tag, named_refs, resource_label,
                                          to_card, to_rules)
 
 
@@ -201,3 +201,18 @@ def test_overrides():
     assert "special" in card.tags
     rules = overrides.fix_rules(raw, card, to_rules(raw), {"Odd Card": lambda raw, card, rules: rules.wants.clear()})
     assert rules.wants == []
+
+
+def test_named_refs():
+    crobat = {"name": "Crobat", "abilities": [{"effect": "Once during your turn, if you played Janine's Secret Art "
+                                                        "from your hand this turn, you may draw cards until you have 8 cards in your hand."}],
+              "attacks": [{"effect": "Your opponent's Active Pokémon is now Poisoned. During Pokémon Checkup, put 2 damage counters "
+                                     "on that Pokémon instead of 1."}]}
+    assert "Janine's Secret Art" in named_refs(crobat)
+    assert not named_refs(crobat) & {"Once", "Your", "Active Pokémon", "Pokémon Checkup", "Poisoned. During Pokémon Checkup"}
+    # a sentence-start verb, after a bracket or a bullet, isn't a name
+    assert "Switch" not in named_refs({"name": "X", "attacks": [{"effect": "(Don't apply Weakness.) Switch this Pokémon with 1 of your Benched Pokémon."}]})
+    assert "Switch" not in named_refs({"name": "X", "effect": "Choose 1: • Switch your Active Pokémon with 1 of your Benched Pokémon."})
+    # a quoted name means any card with it in its name, not one card
+    assert "Rotom" not in named_refs({"name": "Rotom ex", "abilities": [{"effect": 'Each of your Pokémon that has "Rotom" in its name may have 2 Tools.'}]})
+    assert "Mr. Mime" in named_refs({"name": "X", "effect": "Search your deck for Mr. Mime and put it onto your Bench."})
