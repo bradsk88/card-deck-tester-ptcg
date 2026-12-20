@@ -3,7 +3,7 @@
 from card_deck_tester.game import Game
 from card_deck_tester.model import CardRules, TurnNotes
 
-from . import overrides, rules, turns
+from . import battle, overrides, rules, turns
 from .tcgdex import TcgdexClient
 
 
@@ -16,6 +16,7 @@ class PokemonTCG(Game):
     tallies = rules.TALLIES
     opening_hand = rules.OPENING_HAND
     any_resource = "accepts any energy"
+    battle_zones = battle.ZONES
     variant_word = "printing"   # another set's card with the same name
     unpaid_label = "off-type"   # a recommendation with an attack cost the deck's Energy types can't pay
 
@@ -55,6 +56,10 @@ class PokemonTCG(Game):
         known = lambda cards: [raws[c.id] for c in cards if raws.get(c.id)]
         lines, damage = turns.simulate_damage(known(hand), known(draws))
         return TurnNotes(lines, turns.NOTE, damage=damage, measure="damage")
+
+    async def play_battle(self, table):
+        raws = {c.id: await self.tcgdex.card(c.id) for c in {x.card.id: x.card for x in table.pieces.values()}.values()}
+        battle.Match(table, raws).play()
 
     async def card_rules(self, card):
         raw = await self.tcgdex.card(card.id)
