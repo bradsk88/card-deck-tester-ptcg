@@ -43,7 +43,8 @@ class PokemonTCG(Game):
     async def simulate_turns(self, hand, set_aside, draws):
         raws = {c.id: await self.tcgdex.card(c.id) for c in hand + draws}
         known = lambda cards: [raws[c.id] for c in cards if raws.get(c.id)]
-        return TurnNotes(turns.simulate(known(hand), known(draws)), turns.NOTE)
+        lines, damage = turns.simulate_damage(known(hand), known(draws))
+        return TurnNotes(lines, turns.NOTE, damage=damage, measure="damage")
 
     async def card_rules(self, card):
         raw = await self.tcgdex.card(card.id)

@@ -93,10 +93,15 @@ def forms_by(raw, entered, cards, turn):
 
 def simulate(hand, draws):
     """hand, draws: TCGdex card JSON. -> one line per draw."""
+    return simulate_damage(hand, draws)[0]
+
+
+def simulate_damage(hand, draws):
+    """-> (one line per draw, the most damage each turn as a number: 0 with nothing to attack with)."""
     cards = [(0, r) for r in hand] + [(t, r) for t, r in enumerate(draws, 1)]
     basics = [(t, r) for t, r in cards if r.get("category") == "Pokemon" and r.get("stage") == "Basic"]
     energy = [(t, energy_provides(r)) for t, r in cards if r.get("category") == "Energy"]
-    lines = []
+    lines, damage = [], []
     for turn in range(1, len(draws) + 1):
         best = (0, None, None)
         in_play = [(t, r) for t, r in basics if t <= turn]
@@ -113,4 +118,5 @@ def simulate(hand, draws):
             lines.append("0 damage")
         else:
             lines.append(f"{best[0]} damage: {best[1]}'s {best[2]}")
-    return lines
+        damage.append(best[0])
+    return lines, damage
