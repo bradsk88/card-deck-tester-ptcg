@@ -688,3 +688,15 @@ def test_darkfall_does_more_with_enough_energy_of_its_type_in_play():
         assert effect_played(mt.attacks(a)[0])
         mt.strike(0, mt.attacks(a)[0])
         assert d.marks == marks
+
+
+def test_the_active_pokemons_hp_goes_with_the_steps_and_again_when_it_changes():
+    t, mt, a, d = face_off(CRAMORANT, mon("Big", 300))
+    t.say("look")
+    ops = [o for o in t.steps[-1]["ops"] if o["op"] == "limit"]
+    assert {o["uid"]: o["n"] for o in ops} == {a.uid: mt.hp(a), d.uid: 300} and t.to_dict()["limit_label"] == "HP"
+    t.say("again")
+    assert not any(o["op"] == "limit" for o in t.steps[-1]["ops"])     # unchanged: not sent again
+    mt.raws["Big"] = {**mt.raws["Big"], "hp": 320}                     # e.g. a Tool that adds HP
+    t.say("more")
+    assert [o for o in t.steps[-1]["ops"] if o["op"] == "limit"] == [{"op": "limit", "uid": d.uid, "n": 320}]

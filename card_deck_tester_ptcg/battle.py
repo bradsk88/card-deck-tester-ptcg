@@ -195,6 +195,7 @@ FUZZ = 0.15
 class Match:
     def __init__(self, table, raws):
         self.t, self.raws = table, raws
+        table.limit, table.limit_label = self.hp, "HP"     # shown beside the Active's damage, Tools included
         self.supporter_turn = None
         self.fuzz = FUZZ
 
