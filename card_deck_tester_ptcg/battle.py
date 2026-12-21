@@ -148,6 +148,11 @@ HAND_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_K
 # that type (any, for "Energy") attached to your Pokémon in play; group 1 how many, group 2 the type, group 3 how much more
 IF_ENERGY_IN_PLAY = re.compile(rf"If you have (?:at least )?(\d+) (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy in play, this attack does (\d+) "
                                r"more damage\.")
+# "This attack does 20 more damage for each {L} Energy attached to all of your Iono's Pokémon." (Voltaic Chain, Iono's Voltorb
+# sv09-047; 61 attacks): group 1 how much, 2 "more " (added to the printed damage), 3-4 the type ({L} or a word; none: any),
+# 5 whose ("opponent's " or none), 6 a name the Pokémon's starts with ("Iono's")
+PER_ENERGY_ALL = re.compile(rf"This attack does (\d+) (more )?damage for each (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy attached to all of "
+                            r"your (opponent's )?(?:(\w+'s) )?Pokémon\.")
 PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
@@ -155,7 +160,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
@@ -429,6 +434,12 @@ class Match:
             mine = [x for z in ("active", "bench") for x in self.t.zone(a.owner, z)]
             if sum(sym is None or sym in e for x in mine for e in self.energies(x)) >= int(m.group(1)):
                 base += int(m.group(4))
+        if m := PER_ENERGY_ALL.search(text):
+            sym = m.group(3) or (TYPE_SYMBOL[m.group(4)] if m.group(4) else None)
+            side = d.owner if m.group(5) else a.owner
+            pks = [x for z in ("active", "bench") for x in self.t.zone(side, z) if not m.group(6) or self.name(x).startswith(m.group(6) + " ")]
+            per = int(m.group(1)) * sum(sym is None or sym in e for x in pks for e in self.energies(x))
+            base = base + per if m.group(2) else per
         hand = self.t.zone(d.owner, "hand")
         if m := PER_HAND_CARD.search(text):
             per = int(m.group(1)) * len(hand)

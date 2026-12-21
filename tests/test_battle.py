@@ -1261,3 +1261,17 @@ def test_adrena_brain_asks_a_person_how_many_and_onto_which():
     t2.mark(a2, 50)
     trainers.use_ability(mt2, 0, a2, 0)
     assert a2.marks == 30 and d2.marks == 20
+
+
+def test_voltaic_chain_counts_lightning_energy_on_all_your_ionos_pokemon():
+    """ptcg#19: Voltaic Chain (Iono's Voltorb sv09-047, +60 attacks' wording): 20 more for each {L} Energy on your Iono's Pokémon."""
+    atk = {"name": "Voltaic Chain", "cost": ["Lightning"], "damage": "20+",
+           "effect": "This attack does 20 more damage for each {L} Energy attached to all of your Iono's Pokémon."}
+    volt = {**mon("Iono's Voltorb", 70, types=("Lightning",)), "id": "t-ivolt", "attacks": [atk]}
+    other = {**mon("Iono's Wattrel", 60, types=("Lightning",)), "id": "t-iwat"}
+    plain = {**mon("Pikachu", 60, types=("Lightning",)), "id": "t-pika"}
+    t, mt, a, d = table_with(volt, mon("Big", 300), mine=[energy("Lightning"), energy("Fire")], deck=[other, plain, energy("Lightning"), energy("Lightning")])
+    o, p2, e1, e2 = t.zone(0, "deck")
+    t.move(o, "bench"); t.move(p2, "bench"); t.attach(e1, o); t.attach(e2, p2)
+    assert effect_played(atk)
+    assert mt.damage(a, d, atk, 2, lambda: False) == 20 + 20 * 2      # a's {L} and Wattrel's; not Pikachu's, not the Fire
