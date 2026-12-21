@@ -49,6 +49,7 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 GUARD = re.compile(r"During your opponent's next turn, this Pokémon takes (\d+) less damage from attacks \(after applying Weakness and "
                    r"Resistance\)\.")
 PILFER = re.compile(r"Choose a random card from your opponent's hand\. Your opponent reveals that card and shuffles it into their deck\.")
+KNOCK_OFF = re.compile(r"Discard a random card from your opponent's hand\.")
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
 PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
@@ -59,7 +60,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, PER_THEIR_BENCH]
 
 
@@ -530,6 +531,11 @@ class Match:
                 t.reveal(x)
                 t.move(x, "deck")
                 t.shuffle(d.owner)
+        if KNOCK_OFF.search(text) and (hand := t.zone(d.owner, "hand")):
+            x = t.rng.choice(hand)
+            with t.step(f"{t.names[d.owner]} discards {self.name(x)} from their hand at random.", d.owner):
+                t.reveal(x)
+                t.move(x, "discard")
 
     def knock_out(self, p, d):
         """`d` (the other side's) is Knocked Out: `p` takes Prize cards, the other side sends out a new Active

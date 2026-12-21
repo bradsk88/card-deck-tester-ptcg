@@ -343,6 +343,14 @@ def test_paw_cket_pilfer_shuffles_a_card_from_their_hand_into_their_deck():
     assert any(o["op"] == "reveal" for s in t.steps for o in s["ops"])
 
 
+def test_knock_off_discards_a_random_card_from_their_hand():
+    t, mt, a, d = face_off(mon("Inkay", attacks=[("Knock Off", ["Darkness"], "10", "Discard a random card from your opponent's hand.")]), mon("Big", 300))
+    t.draw(1, 3, src="prizes", dst="hand")
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(t.zone(1, "hand")) == 2 and len(t.zone(1, "discard")) == 1 and d.marks == 10
+    assert any(o["op"] == "reveal" for s in t.steps for o in s["ops"])
+
+
 def test_damage_to_itself_can_knock_out_the_attacker():
     t, mt, a, d = face_off(mon("Att", 20, attacks=[("Go", ["Colorless"], "10", "This Pokémon also does 30 damage to itself.")]), mon("Big", 300))
     assert mt.strike(0, mt.attacks(a)[0])                 # A has no Bench: B wins
