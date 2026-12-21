@@ -58,6 +58,10 @@ TAILS_NOTHING = re.compile(r"Flip a coin\. If tails, this attack does nothing\."
 # Cards from the opponent's hand, picked at random (or "without looking"): discarded (KNOCK_OFF) or shuffled into
 # their deck (PILFER), some only on heads; group 1 the coin, group 2 how many ("a", "1", "2")
 THEIR = r"(?:their|his or her)"
+# Touring (Cyclizar sv01-164) and its siblings: the attacker's side draws (a card, N, up to N, up to a hand of N, as many
+# as the other side holds); see Match.draw_count
+DRAW = re.compile(rf"(?:^|(?<=\. ))Draw (?:(a card)|(?:up to )?(\d+) cards|cards until you have (\d+) cards in your hand|cards until you "
+                  rf"have the same number of cards in your hand as your opponent(?: has in {THEIR} hand)?)(?:\.|$)")
 FLIP_IF = r"(?:^|(?<=\. ))(Flip a coin\. If heads, )?"     # a sentence of its own, not "For each heads, discard ..."
 KNOCK_OFF = re.compile(FLIP_IF + r"(?:[Dd]iscard a random card from your opponent's hand|[Cc]hoose (a|\d+) cards? from your opponent's "
                        r"hand without looking and discard (?:it|them))\.")
@@ -125,7 +129,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, INFLICT, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
@@ -323,6 +327,13 @@ class Match:
         if out and guard and guard[0] == self.t.turn:
             out = 0 if guard[1] is None else max(0, out - guard[1])
         return out
+
+    def draw_count(self, p, m):
+        """How many cards a DRAW match has seat `p` draw now."""
+        hand = len(self.t.zone(p, "hand"))
+        if m.group(1) or m.group(2):
+            return int(m.group(2) or 1)
+        return max(0, (int(m.group(3)) if m.group(3) else len(self.t.zone(1 - p, "hand"))) - hand)
 
     def shielded(self, piece):
         """Whether the effects of attacks done to `piece` are prevented this turn (PROTECT)."""
@@ -645,6 +656,9 @@ class Match:
             worth += 12 * len(self.discard_attach_plan(a, m))
         if m := HAND_SEARCH.search(text):
             worth += 10 * (trainers.hand_worth(self, p, self._search(m), None) or 0)
+        if (m := DRAW.search(text)) and (n := self.draw_count(p, m)):
+            v = trainers.draw_worth(self, p, n, len(t.zone(p, "hand")))
+            worth += -40 if v is None else 8 * v
         for x, dmg in self.snipe_plan(a, text):
             worth += min(dmg, self.hp(x) - x.marks) + (100 * prize_value(self.raw(x)) if x.marks + dmg >= self.hp(x) else 0)
         hand = len(t.zone(d.owner, "hand"))
@@ -741,6 +755,8 @@ class Match:
             with t.step(f"During {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
+        if (m := DRAW.search(text)) and (n := self.draw_count(a.owner, m)) and t.zone(a.owner, "deck"):
+            trainers.draw(self, a.owner, n)
         if (m := STRIKE_DOWN.search(text)) and not self.shielded(d) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
             with t.step(f"{self.name(d)} has {d.marks // 10} damage counters, so it is Knocked Out.", a.owner):
                 t.mark(d, self.hp(d))

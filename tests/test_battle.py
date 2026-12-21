@@ -797,3 +797,25 @@ def test_fly_heads_shields_this_pokemon_tails_does_nothing():
     assert a.marks == 0 and a.tags == ["Poisoned"]       # damage only: the Poison still lands
     t.turn += 1
     assert mt.adjusted(80, d, a) == 80                   # one turn only
+
+
+def test_touring_draws_cards_after_the_attack():
+    """Touring (Cyclizar sv01-164) and its siblings: a card, N, or up to a hand of N; fewer if the deck runs short."""
+    def go(text, hand=0, deck=10):
+        cyc, big = mon("Cyc", attacks=[("Touring", ["Colorless"], "", text)]), mon("Big", 300)
+        raws = {r["id"]: r for r in (cyc, big, COLORLESS, EMBER)}
+        card = lambda r: Card(r["id"], r["name"], "pokemon")
+        t = Table(ZONES, [[card(cyc), card(COLORLESS)] + [card(EMBER)] * (hand + deck), [card(big)]], ["A", "B"], 1)
+        a, e, *rest = t.zone(0, "deck")
+        t.move(a, "active"); t.attach(e, a); t.move(t.zone(1, "deck")[0], "active")
+        t.draw(0, hand)
+        t.turn = 3
+        mt = Match(t, raws)
+        assert effect_played(mt.attacks(a)[0]), text
+        mt.strike(0, mt.attacks(a)[0])
+        return len(t.zone(0, "hand")), len(t.zone(0, "deck"))
+    assert go("Draw 2 cards.") == (2, 8)
+    assert go("Draw a card.") == (1, 9)
+    assert go("Draw cards until you have 6 cards in your hand.", hand=4) == (6, 8)
+    assert go("Draw cards until you have 6 cards in your hand.", hand=7) == (7, 10)
+    assert go("Draw 2 cards.", deck=1) == (1, 0)
