@@ -46,7 +46,22 @@ class TcgdexClient:
             evo = await self.evolution(raw.get("name", ""))
             if evo:
                 raw = {**raw, "stage": evo[0], "evolveFrom": evo[1]}
+        if raw and raw.get("category") == "Energy" and not raw.get("image"):
+            # The newest basic Energy (sve-004 Lightning Energy, mee-004) come with no picture: an Energy plays the
+            # same in every printing, so it shows the newest one that has one
+            image = await self.energy_image(raw.get("name", ""))
+            if image:
+                raw = {**raw, "image": image}
         return raw
+
+    async def energy_image(self, name):
+        key = f"energy-image:{name}"
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached or None
+        found = next((r["image"] for r in reversed(await self.named(name)) if r.get("image") and not is_pocket(r["id"])), "")
+        self.cache.set(key, found)
+        return found or None
 
     async def _raw(self, card_id):
         key = f"card:{card_id}"

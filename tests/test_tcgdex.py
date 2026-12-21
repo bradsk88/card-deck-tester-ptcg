@@ -16,6 +16,10 @@ CARDS = {
     "me06-068": {"id": "me06-068", "name": "Inkay", "category": "Pokemon", "stage": "Basic"},
     "me06-003": {"id": "me06-003", "name": "Masquerain", "category": "Pokemon", "stage": "Stage1"},
     "sv08-010": {"id": "sv08-010", "name": "Masquerain", "category": "Pokemon", "stage": "Stage1", "evolveFrom": "Surskit"},
+    "sm1-167": {"id": "sm1-167", "name": "Lightning Energy", "category": "Energy", "image": "https://assets.tcgdex.net/en/sm/sm1/167"},
+    "swsh7-235": {"id": "swsh7-235", "name": "Lightning Energy", "category": "Energy", "image": "https://assets.tcgdex.net/en/swsh/swsh7/235"},
+    "sve-004": {"id": "sve-004", "name": "Lightning Energy", "category": "Energy"},
+    "sve-099": {"id": "sve-099", "name": "Odd Energy", "category": "Energy"},
 }
 
 
@@ -27,7 +31,7 @@ class Client(TcgdexClient):
             prev = params["evolveFrom"].removeprefix("eq:")
             return [{"id": c["id"], "name": c["name"]} for c in CARDS.values() if c.get("evolveFrom") == prev]
         name = params["name"].removeprefix("eq:")
-        return [{"id": c["id"]} for c in CARDS.values() if c["name"] == name]
+        return [{"id": c["id"], **({"image": c["image"]} if "image" in c else {})} for c in CARDS.values() if c["name"] == name]
 
 
 def card(card_id):
@@ -51,6 +55,13 @@ def test_evolves_into_names_every_card_listing_it_as_evolve_from():
     client = Client(Cache())
     assert asyncio.run(client.evolves_into("Inkay")) == ["Malamar"]
     assert asyncio.run(client.evolves_into("Malamar")) == []
+
+
+def test_an_energy_with_no_picture_shows_the_newest_printing_that_has_one():
+    raw = lambda card_id: asyncio.run(Client(Cache()).card(card_id))
+    assert raw("sve-004")["image"] == "https://assets.tcgdex.net/en/swsh/swsh7/235"
+    assert "image" not in raw("sve-099")     # no printing has one
+    assert "image" not in raw("me06-068")    # Pokémon keep their own (another printing can be another card)
 
 
 def test_pocket_cards_are_left_out_of_search():
