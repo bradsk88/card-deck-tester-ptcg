@@ -38,12 +38,29 @@ def pick(mt, p, cards, n):
     return sorted(cards, key=lambda x: -need(mt, p, x))[:n]
 
 
-def choose_cards(mt, p, cards, n, prompt, ai=None):
+def none_found(kind):
+    """'Supporter card' -> ('Supporter', 'a Supporter'): how a search that found nothing names what it looked for."""
+    kind = re.sub(r"\s*\bcards?$", "", kind).strip()
+    return kind, f"{'an' if kind[:1] in 'AEIOU' else 'a'} {kind}"
+
+
+def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None):
     """Up to `n` of `cards` for `p` to take: a person picks them one at a time from pictures of them (one per card,
-    not per copy or printing), Done stopping early; the AI takes `ai` (default: `pick`)."""
+    not per copy or printing), Done stopping early; the AI takes `ai` (default: `pick`). A search that finds nothing
+    (`cards` empty, `among` the cards it looked through, `kind` what it looked for, e.g. 'Supporter card') still
+    shows a person those cards, none of them one to take, and an OK: they learn it as they make the move."""
     t = mt.t
     if p not in t.humans:
         return pick(mt, p, cards, n) if ai is None else ai
+    if not cards and among is not None and kind and n:
+        name, one = none_found(kind)
+        firsts = {}
+        for x in among:
+            firsts.setdefault(mt.name(x), x)
+        opts = [{"id": f"take:{x.uid}", "label": mt.name(x), "uids": [x.uid], "pick": True, "off": f"Not {one}"}
+                for x in firsts.values()]
+        t.choose(p, f"No {name} in your deck", opts + [{"id": "done", "label": "OK", "uids": []}])
+        return []
     got, left = [], list(cards)
     while left and len(got) < n:
         firsts = {}
@@ -195,7 +212,8 @@ def do_bench(mt, p, m, card):
     test = kind_test(mt, m.group(3))
     found = sorted((x for x in t.zone(p, "deck") if test(x)), key=mt.setup_rank)
     k = min(search_count(m), 5 - len(t.zone(p, "bench")))
-    got = choose_cards(mt, p, found, k, "Choose a card from your deck to put on your Bench", found[:k])
+    got = choose_cards(mt, p, found, k, "Choose a card from your deck to put on your Bench", found[:k],
+                       t.zone(p, "deck"), m.group(3))
     with t.step(f"{t.names[p]} searches their deck and benches {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
         for x in got:
             t.move(x, "bench")
@@ -217,7 +235,8 @@ def hand_worth(mt, p, m, card):
 def do_hand(mt, p, m, card):
     t = mt.t
     test = kind_test(mt, m.group(3))
-    got = choose_cards(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m), "Choose a card from your deck to put into your hand")
+    got = choose_cards(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m),
+                       "Choose a card from your deck to put into your hand", among=t.zone(p, "deck"), kind=m.group(3))
     with t.step(f"{t.names[p]} searches their deck for {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
         for x in got:
             t.move(x, "hand")

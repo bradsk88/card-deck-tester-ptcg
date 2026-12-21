@@ -1,4 +1,5 @@
 import pytest
+import pytest
 """Test battles with hand-built TCGdex card JSON."""
 
 import itertools
@@ -684,6 +685,28 @@ def test_lead_puts_a_supporter_from_the_deck_into_the_hand():
     melony = mon("Att", attacks=[("Go", ["Colorless"], "", "Search your deck for up to 2 Melony cards, reveal them, and put them into your "
                                   "hand. Then, shuffle your deck.")])
     assert not effect_played(table_with(melony, mon("Big", 300))[1].attacks(table_with(melony, mon("Big", 300))[2])[0])
+
+
+def test_a_search_that_finds_nothing_shows_a_person_the_deck_and_an_ok():
+    """Lead with no Supporter in the deck: the person sees their deck's cards, none to take, and OK; the AI just logs it."""
+    from card_deck_tester.battle import Pending
+    lead = mon("Zubat", attacks=[("Lead", ["Colorless"], "", "Search your deck for a Supporter card, reveal it, and put it into your hand. "
+                                  "Then, shuffle your deck.")])
+    t, mt, a, d = table_with(lead, mon("Big", 300), deck=[NEST, FIRE, FIRE])
+    t.humans, t.choices = {0}, []
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    ask = t.pending
+    assert ask["prompt"] == "No Supporter in your deck"
+    assert [(o["label"], o.get("off")) for o in ask["options"]] == [
+        ("Nest Ball", "Not a Supporter"), ("Fire Energy", "Not a Supporter"), ("OK", None)]   # one per card name
+    t, mt, a, d = table_with(lead, mon("Big", 300), deck=[NEST, FIRE, FIRE])
+    t.humans, t.choices = {0}, ["done"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert t.zone(0, "hand") == [] and len(t.zone(0, "deck")) == 3
+    t, mt, a, d = table_with(lead, mon("Big", 300), deck=[NEST, FIRE])   # the AI: no question
+    mt.strike(0, mt.attacks(a)[0])
+    assert t.zone(0, "hand") == []
 
 
 def test_darkfall_does_more_with_enough_energy_of_its_type_in_play():
