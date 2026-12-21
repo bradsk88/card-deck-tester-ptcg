@@ -233,6 +233,62 @@ def do_ability_cost(mt, p, m, card):
             t.move(x, "discard")
 
 
+def has_energy(mt, card, sym):
+    return any(mt.raw(x).get("category") == "Energy" and sym in energy_provides(mt.raw(x)) for x in card.attached)
+
+
+def do_need_energy(mt, p, m, card):
+    """'if this Pokémon has any {D} Energy attached' (an Ability's condition): checked before (CAN), nothing to do."""
+
+
+def mover_plan(mt, p, m):
+    """(from, how many, onto) for moving damage counters from 1 of `p`'s Pokémon to 1 of the other side's (Adrena-Brain):
+    the most it can from the most damaged (their Active, if it ties), onto one it Knocks Out (most Prizes), else their Active."""
+    from .battle import prize_value
+    t = mt.t
+    mine = [y for y in t.zone(p, "active") + t.zone(p, "bench") if y.marks > 0]
+    theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+    if not mine or not theirs:
+        return None
+    src = max(mine, key=lambda y: (y.marks, y.zone == "active"))
+    k = min(int(m.group(1)), src.marks // 10)
+    kos = [y for y in theirs if y.marks + 10 * k >= mt.hp(y)]
+    return src, k, max(kos, key=lambda y: prize_value(mt.raw(y))) if kos else theirs[0]
+
+
+def mover_worth(mt, p, m, card):
+    from .battle import prize_value
+    pl = mover_plan(mt, p, m)
+    if not pl:
+        return None
+    src, k, dst = pl
+    return 0.6 * k + (3.0 * prize_value(mt.raw(dst)) if dst.marks + 10 * k >= mt.hp(dst) else 0.0)
+
+
+def do_mover(mt, p, m, card):
+    t = mt.t
+    src, k, dst = mover_plan(mt, p, m)
+    if p in t.humans:
+        mine = [y for y in t.zone(p, "active") + t.zone(p, "bench") if y.marks > 0]
+        src = pick_in_play(mt, p, mine, "Choose your Pokémon to move damage counters from", "Move from", src)
+        most = min(int(m.group(1)), src.marks // 10)
+        if most > 1:
+            c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
+                         [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": []} for i in range(most, 0, -1)])
+            k = int(c.split(":")[1])
+        else:
+            k = most
+        theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+        c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
+                     [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid]} for y in theirs])
+        dst = t.pieces[int(c.split(":")[1])]
+    with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
+        t.mark(src, src.marks - 10 * k)
+        t.mark(dst, dst.marks + 10 * k)
+    if dst.marks >= mt.hp(dst):
+        mt.knock_out(p, dst)
+
+
 def until_n(mt, p, m):
     return int(m.group(1)) - len(mt.t.zone(p, "hand"))
 
@@ -490,6 +546,9 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You must discard (a|an|\d+) (.+?) from (your hand|this Pokémon) in order to use this Ability\.", ability_cost_worth, do_ability_cost, False),
     (r"Draw cards until you have (\d+) cards in your hand\.", lambda mt, p, m, c: draw_worth(mt, p, until_n(mt, p, m), 0) if until_n(mt, p, m) > 0 else None,
      do_until, False),
+    (rf"This Pokémon has any \{{([{SYMBOLS}])\}} Energy attached\.", lambda mt, p, m, c: 0.0 if has_energy(mt, c, m.group(1)) else None,
+     do_need_energy, False),                   # an Ability's "if this Pokémon has any {D} Energy attached"
+    (r"Move up to (\d+) damage counters from 1 of your Pokémon to 1 of your opponent's Pokémon\.", mover_worth, do_mover, False),
     (r"Draw (\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, int(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
     (r"Discard your hand and draw (\d+) cards\.",
@@ -558,7 +617,8 @@ def plan(raw):
     return _plans[key]
 
 
-ONCE = re.compile(r"(You must discard .+? in order to use this Ability\. )?Once during your turn(?: \(before your attack\))?, you may (\w)(.*)", re.S)
+ONCE = re.compile(r"(You must discard .+? in order to use this Ability\. )?Once during your turn(?: \(before your attack\))?, "
+                  r"(?:if this Pokémon has any (\{\w\}) Energy attached, )?you may (\w)(.*)", re.S)
 
 
 def ability_plan(raw, i):
@@ -568,7 +628,8 @@ def ability_plan(raw, i):
     m = ONCE.fullmatch((ab.get("effect") or "").strip())
     if not m:
         return None
-    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + m.group(2).upper() + m.group(3)})
+    need = f"This Pokémon has any {m.group(2)} Energy attached. " if m.group(2) else ""
+    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + m.group(3).upper() + m.group(4)})
 
 
 def worth(mt, p, card, pl=None):
@@ -589,12 +650,13 @@ def worth(mt, p, card, pl=None):
 CHOSEN_FOR_YOU = {}
 
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
-CAN = {do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
+CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
+       do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
-CAN_WHY = {do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
+CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand",
            do_generator: lambda m: f"No Benched {next((k for k, v in TYPE_SYMBOL.items() if v == m.group(3)), m.group(3))} Pokémon"}

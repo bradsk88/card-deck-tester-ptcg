@@ -524,6 +524,8 @@ class Match:
             if t.winner is not None or self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)]):
                 return
             self.use_abilities(p)
+            if t.winner is not None:
+                return
             if t.turn > 2:
                 self.evolve(p)
             self.attach_energy(p)
@@ -631,6 +633,8 @@ class Match:
                 if pl and x.state.get(f"ability{i}") != t.turn and x.zone in ("active", "bench") and \
                         (trainers.worth(self, p, x, pl) or 0) > 0:
                     trainers.use_ability(self, p, x, i)
+                    if t.winner is not None:
+                        return
 
     def entry_counters(self, p, x):
         """`x`'s Ability as it is benched from the hand (ENTRY_COUNTERS): damage counters on the other side's Pokémon, as
@@ -1227,6 +1231,8 @@ class Match:
                 self.play_stadium(p, x)
             elif kind == "ability":
                 trainers.use_ability(self, p, x, int(ids[1]))
+                if t.winner is not None:     # a Knock Out it made (Adrena-Brain) took the last Prize card
+                    return True
             elif kind == "trainer":
                 if self.raw(x).get("trainerType") == "Supporter":
                     self.supporter_turn = t.turn

@@ -1225,3 +1225,39 @@ def test_trade_discards_a_card_you_pick_from_your_hand_then_draws_2():
     with pytest.raises(Pending):
         trainers.use_ability(mt, 0, a, 0)
     assert t.pending["prompt"] == "Choose a card to discard for Trader's Ability"
+
+
+ADRENA = {**mon("Munkidori", 110, types=("Psychic",)), "id": "t-munkidori", "abilities": [{"type": "Ability", "name": "Adrena-Brain",
+          "effect": "Once during your turn, if this Pokémon has any {D} Energy attached, you may move up to 3 damage counters from 1 of "
+                    "your Pokémon to 1 of your opponent's Pokémon."}]}
+
+
+def test_adrena_brain_needs_darkness_energy_and_damage_then_moves_counters():
+    """ptcg#18: Adrena-Brain (Munkidori sv06-095): greyed without a {D} Energy on it or a damaged Pokémon of yours;
+    the AI moves up to 3 counters onto one they Knock Out."""
+    opt = lambda mt, a: next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    t, mt, a, d = table_with(ADRENA, mon("Small", 60))
+    assert opt(mt, a)["off"] == "Needs a {D} Energy attached"
+    t, mt, a, d = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
+    assert opt(mt, a)["off"] == "None of your Pokémon has damage counters"
+    t.mark(a, 30)
+    t.mark(d, 40)
+    assert "off" not in opt(mt, a)
+    t.draw(0, 1, src="deck", dst="prizes") if t.zone(0, "deck") else None
+    mt.use_abilities(0)
+    assert a.marks == 0 and d.zone == "discard"     # 3 counters moved: 40 + 30 >= 60, Knocked Out
+
+
+def test_adrena_brain_asks_a_person_how_many_and_onto_which():
+    from card_deck_tester.battle import Pending
+    t, mt, a, d = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
+    t.humans = {0}
+    t.mark(a, 50)
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert [o["label"] for o in t.pending["options"]] == ["3 damage counters", "2 damage counters", "1 damage counter"]
+    t2, mt2, a2, d2 = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
+    t2.humans, t2.choices = {0}, ["n:2", f"onto:{d2.uid}"]
+    t2.mark(a2, 50)
+    trainers.use_ability(mt2, 0, a2, 0)
+    assert a2.marks == 30 and d2.marks == 20
