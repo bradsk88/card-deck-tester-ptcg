@@ -661,8 +661,32 @@ class Match:
                     t.reveal(x)
         if t.turn:
             for x in basics:
-                if self.entry_counters(p, x):
+                if self.entry_counters(p, x) or self.on_play(p, x, "bench"):
                     return True
+        return False
+
+    def on_play(self, p, x, how):
+        """`x`'s Abilities that fire as it is played from the hand `how` ('evolve', 'bench': trainers.trigger_plan): a person
+        is asked to use each or not, the AI uses one worth something; none when the rule says it can't now (no Benched
+        Pokémon to switch in). -> True if the game ended."""
+        t = self.t
+        for i, ab in enumerate(self.raw(x).get("abilities") or []):
+            got = trainers.trigger_plan(self.raw(x), i)
+            if not got or got[0] != how or trainers.why_not(self, p, x, got[1]):
+                continue
+            if p in t.humans:
+                c = t.choose(p, f"{self.name(x)}'s {ab.get('name')}: use it?", [
+                    {"id": "use", "label": f"Use {ab.get('name')}", "uids": [x.uid]}, {"id": "skip", "label": "Don't use it", "uids": []}])
+                if c != "use":
+                    continue
+            elif (trainers.worth(self, p, x, got[1]) or 0) <= 0:
+                continue
+            with t.step(f"{self.name(x)} uses {ab.get('name')}.", p):
+                pass
+            for (_, _, do, _), m in got[1]:
+                do(self, p, m, x)
+            if t.winner is not None:
+                return True
         return False
 
     def use_abilities(self, p):
@@ -729,6 +753,8 @@ class Match:
                         t.played(evo)
                         evo.state["in"] = t.turn
                         t.reveal(evo)
+                    if self.on_play(p, evo, "evolve"):
+                        return True
                     changed = True
                     break
 
@@ -1199,8 +1225,9 @@ class Match:
             if not self.is_pokemon(x):
                 continue
             for i, ab in enumerate(self.raw(x).get("abilities") or []):
-                if ENTRY_COUNTERS.search(ab.get("effect") or "") or any(pat.fullmatch((ab.get("effect") or "").strip()) for pat, _, _ in FREE_RETREAT):
-                    continue                    # played as it is benched / always on (Retreat shows it)
+                if ENTRY_COUNTERS.search(ab.get("effect") or "") or any(pat.fullmatch((ab.get("effect") or "").strip()) for pat, _, _ in FREE_RETREAT) \
+                        or trainers.trigger_plan(self.raw(x), i):
+                    continue                    # played as it is benched or evolves / always on (Retreat shows it)
                 if pl := trainers.ability_plan(self.raw(x), i):         # used once a turn, in play
                     if x in in_play:
                         add(f"ability:{x.uid}:{i}", f"Use {ab.get('name')}", [x],
@@ -1264,6 +1291,8 @@ class Match:
                     t.stack(x, pk)
                     t.played(x)
                     x.state["in"] = t.turn
+                if self.on_play(p, x, "evolve"):
+                    return True
             elif kind in ("energy", "tool"):
                 with t.step(f"{t.names[p]} attaches {self.name(x)} to {self.name(pk)}.", p):
                     t.attach(x, pk)

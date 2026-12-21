@@ -1390,3 +1390,46 @@ def test_an_ability_on_the_bench_frees_your_other_pokemon():
     t2, mt2, a2, d2 = table_with(heavy, mon("Big", 300), deck=[basic])
     t2.move(t2.zone(0, "deck")[0], "bench")
     assert mt2.free_retreat(a2) == "Rapid Strike"
+
+
+DEFIANT_HORN = "When you play this Pokémon from your hand to evolve 1 of your Pokémon during your turn, you may switch in 1 of your opponent's Benched Pokémon to the Active Spot."
+
+
+def horn_table(humans, choices=()):
+    """Wooloo Active (1 Energy), Dubwool (Ram: 40) in the hand; the opponent has Big Active and Small ex (on 30 HP) on the Bench."""
+    dub = {**mon("Dubwool", 120, stage="Stage1", evolve_from="Wooloo", attacks=[("Ram", ["Colorless"], "40", "")]), "id": "t-dub",
+           "abilities": [{"type": "Ability", "name": "Defiant Horn", "effect": DEFIANT_HORN}]}
+    raws = {r["id"]: r for r in (mon("Wooloo"), dub, FIRE, mon("Big", 300), mon("Small ex", 30))}
+    card = lambda i: Card(i, raws[i]["name"], "pokemon")
+    t = Table(ZONES, [[card("Wooloo"), card("t-dub"), card(FIRE["id"])], [card("Big"), card("Small ex")]], ["A", "B"], 1)
+    w, h, e = t.zone(0, "deck")
+    t.move(w, "active")
+    t.attach(e, w)
+    t.move(h, "hand")
+    big, small = t.zone(1, "deck")
+    t.move(big, "active")
+    t.move(small, "bench")
+    t.turn, t.humans, t.choices = 3, set(humans), list(choices)
+    return t, Match(t, raws), h, big, small
+
+def test_defiant_horn_fires_as_it_evolves():
+    """ptcg#21: Defiant Horn (Hop's Dubwool sv09-136): 'When you play this Pokémon from your hand to evolve ..., you may <Trainer
+    wording>' (38 TCGdex entries / 21 Abilities: on evolve or onto the Bench); it is no once-a-turn move of its own."""
+    assert trainers.trigger_plan({"id": "x", "abilities": [{"name": "Defiant Horn", "effect": DEFIANT_HORN}]}, 0)[0] == "evolve"
+    bench = DEFIANT_HORN.replace("to evolve 1 of your Pokémon", "onto your Bench").replace("switch in 1 of your opponent's Benched Pokémon to the Active Spot", "draw 2 cards")
+    assert trainers.trigger_plan({"id": "y", "abilities": [{"name": "B", "effect": bench}]}, 0)[0] == "bench"
+    assert trainers.trigger_plan({"id": "z", "abilities": [{"name": "B", "effect": bench.replace("draw 2 cards", "fly to the moon")}]}, 0) is None
+
+    t, mt, h, big, small = horn_table(())
+    assert not any(o["id"].startswith("ability:") for o in mt.turn_options(0, False, False))
+    mt.evolve(0)
+    assert h.zone == "active" and small.zone == "active" and big.zone == "bench"
+    t, mt, h, big, small = horn_table([0])
+    w = t.zone(0, "active")[0]
+    t.choices = [f"evolve:{h.uid}:{w.uid}", "use", "end"]
+    mt.human_turn(0)
+    assert small.zone == "active"
+    t, mt, h, big, small = horn_table([0])
+    t.choices = [f"evolve:{h.uid}:{t.zone(0, 'active')[0].uid}", "skip", "end"]
+    mt.human_turn(0)
+    assert h.zone == "active" and big.zone == "active"          # declined: nothing switched

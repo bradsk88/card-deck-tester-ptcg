@@ -638,7 +638,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
      r"\{\3\} Pokémon in any way you like\. Shuffle the other cards back into your deck\.", generator_worth, do_generator, False),
     (r"Switch your Active Pokémon with 1 of your Benched Pokémon\.", switch_worth, do_switch, True),
-    (r"Switch in 1 of your opponent's Benched Pokémon to the Active Spot\.", gust_worth, do_gust, True),
+    (r"Switch in 1 of your opponent's Benched Pokémon to the Active Spot\.|Switch 1 of your opponent's Benched Pokémon with their Active Pokémon\.",
+     gust_worth, do_gust, True),
     (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)", ZERO, do_switch_out, False),
     (r"Shuffle up to (\d+) in any combination of Pokémon and Basic Energy cards from your discard pile into your deck\.", rod_worth, do_rod, False),
     (r"Your opponent discards cards from their hand until they have (\d+) cards in their hand\.", trim_worth, do_trim, False),
@@ -713,6 +714,19 @@ def ability_plan(raw, i):
     need = cond[:1].upper() + cond[1:] + ". " if cond else ""
     body = SELF_DAMAGE.sub(lambda k: f"{k.group(1)} {k.group(2).upper()}", m.group(3).upper() + m.group(4))
     return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + body})
+
+
+TRIGGER = re.compile(r"When you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench) during your turn, you may (\w)(.*)", re.S)
+
+
+def trigger_plan(raw, i):
+    """('evolve' or 'bench', plan) for the `i`th Ability on Pokémon `raw` when it fires as the Pokémon is played from the
+    hand that way ("When you play this Pokémon from your hand to evolve 1 of your Pokémon during your turn, you may ...":
+    Defiant Horn, Hop's Dubwool sv09-136) and the rest is Trainer wording this app plays; else None."""
+    ab = (raw.get("abilities") or [])[i]
+    m = TRIGGER.fullmatch((ab.get("effect") or "").strip())
+    pl = m and plan({"id": f"{raw.get('id')}#trigger{i}", "effect": m.group(2).upper() + m.group(3)})
+    return ("evolve" if "evolve" in m.group(1) else "bench", pl) if pl else None
 
 
 def worth(mt, p, card, pl=None):
