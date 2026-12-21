@@ -1034,3 +1034,45 @@ def test_protection_shows_as_a_tag_with_a_look_until_its_turn_ends():
     mt.unguard()
     assert a.tags == ["Poisoned"]
     assert [t.looks[c] for c in ("Asleep", "Paralyzed", "Confused")] == ["left", "right", "upside-down"]
+
+
+CASSIOPEIA = trainer("Cassiopeia", "Supporter", "You can use this card only when it is the last card in your hand.\n\n"
+                     "Search your deck for up to 2 cards and put them into your hand. Then, shuffle your deck.")
+
+
+def test_cassiopeia_only_as_the_last_card_in_hand_takes_any_2_cards():
+    """Cassiopeia (sv06.5-056, ptcg#13): played only as the last card in the hand (greyed, the rule named, before);
+    a person takes any 2 cards from the deck; a search with no ', reveal them,' or kind reads as any card."""
+    from card_deck_tester.battle import Pending
+    assert trainers.plan(CASSIOPEIA) and trainers.auto_note(CASSIOPEIA) is None
+
+    def table(hand, deck):
+        raws = {r["id"]: r for r in (*hand, *deck, mon("A"), mon("Big", 300))}
+        card = lambda r: Card(r["id"], r["name"], "pokemon")
+        t = Table(ZONES, [[card(mon("A")), *map(card, hand), *map(card, deck)], [card(mon("Big", 300))]], ["A", "B"], 1)
+        t.move(t.zone(0, "deck")[0], "active")
+        t.move(t.zone(1, "deck")[0], "active")
+        for x in list(t.zone(0, "deck"))[:len(hand)]:
+            t.move(x, "hand")
+        t.turn, t.humans = 3, {0}
+        return t, Match(t, raws)
+    deck = [FIRE, NEST, RESEARCH, mon("Z")]
+    t, mt = table([CASSIOPEIA, NEST], deck)
+    cas = next(x for x in t.zone(0, "hand") if mt.name(x) == "Cassiopeia")
+    assert trainers.why_not(mt, 0, cas) == "Only when it's the last card in your hand"
+    t, mt = table([CASSIOPEIA], deck)
+    assert trainers.playable(mt, 0, t.zone(0, "hand")[0])
+    with pytest.raises(Pending):
+        trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert t.pending["prompt"] == "Choose a card from your deck to put into your hand (1 of up to 2)"
+    assert {o["label"] for o in t.pending["options"]} >= {"Fire Energy", "Nest Ball", "Professor's Research", "Z"}
+    t, mt = table([CASSIOPEIA], deck)
+    uid = lambda n: next(x.uid for x in t.zone(0, "deck") if mt.name(x) == n)
+    t.choices = [f"take:{uid('Z')}", f"take:{uid('Nest Ball')}"]
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert sorted(mt.name(x) for x in t.zone(0, "hand")) == ["Nest Ball", "Z"]
+    t, mt = table([CASSIOPEIA], deck)                    # the AI plays it too, taking 2
+    t.humans = set()
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is not None
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert len(t.zone(0, "hand")) == 2

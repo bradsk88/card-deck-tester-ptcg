@@ -86,6 +86,8 @@ def count(word):
 def kind_test(mt, kind):
     """A test for the cards a search names, e.g. 'Basic Energy cards', 'Evolution Pokémon'. None if not understood."""
     kind = re.sub(r"\bcards?$", "", kind).strip()
+    if kind == "":                                        # "up to 2 cards": any
+        return lambda x: True
     if kind == "Pokémon":
         return mt.is_pokemon
     if kind == "Evolution Pokémon":
@@ -406,9 +408,22 @@ def do_trim(mt, p, m, card):
 
 
 ZERO = lambda *a: 0.0
+
+
+def last_can(mt, p, m, card):
+    """'Only when it is the last card in your hand' (Cassiopeia)."""
+    return all(x is card for x in mt.t.zone(p, "hand"))
+
+
+def do_last(mt, p, m, card):
+    pass
+
+
 SEARCH = r"Search your deck for (up to (\d+)|a|an) (.+?)"
 EFFECTS = [  # (pattern, worth, do, played just before attacking)
-    (r"You can use this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
+    (r"You can (?:use|play) this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
+    (r"You can (?:use|play) this card only when it is the last card in your hand\.", lambda mt, p, m, c: 0.0 if last_can(mt, p, m, c) else None,
+     do_last, False),
     (r"Draw (\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, int(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
     (r"Discard your hand and draw (\d+) cards\.",
@@ -417,7 +432,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"Shuffle your hand into your deck\. Then, draw (\d+) cards\.(?: If you have exactly (\d+) Prize cards remaining, draw (\d+) cards instead\.)?",
      lambda mt, p, m, c: less(draw_worth(mt, p, shuffle_draw_n(mt, p, m), 0), hand_left(mt, p, c) * 0.8), do_shuffle_hand_draw, False),
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
-    (SEARCH + r", reveal (?:it|them), and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
+    (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
     (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
      look_worth, do_look, False),
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
@@ -448,6 +463,7 @@ def stadium_kind(raw):
 
 
 _plans = {}
+_ANY_MT = type("AnyMatch", (), {"__getattr__": lambda self, k: (lambda *a: True)})()     # kind_test's reading only
 
 
 def plan(raw):
@@ -467,6 +483,9 @@ def plan(raw):
                 else:
                     out = None
                     break
+        if out and raw.get("trainerType") != "Tool" and any(
+                eff[2] in (do_hand, do_bench) and kind_test(_ANY_MT, m.group(3)) is None for eff, m in out):
+            out = None                                    # a search for a kind this app can't read yet
         _plans[key] = out or None
     return _plans[key]
 
@@ -489,11 +508,12 @@ def worth(mt, p, card):
 CHOSEN_FOR_YOU = {}
 
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
-CAN = {do_switch: switch_can, do_gust: gust_can, do_generator: generator_can}
+CAN = {do_switch: switch_can, do_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
 CAN_WHY = {do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon",
+           do_last: lambda m: "Only when it's the last card in your hand",
            do_generator: lambda m: f"No Benched {next((k for k, v in TYPE_SYMBOL.items() if v == m.group(3)), m.group(3))} Pokémon"}
 
 
