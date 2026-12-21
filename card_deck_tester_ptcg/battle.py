@@ -756,7 +756,7 @@ class Match:
                 self.after_effects(a, atk)
             return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
-            t.reveal(a, atk.get("name", ""))
+            spot = t.reveal(a, atk.get("name", ""))
             t.hit(a, d)
             if REVEAL_HAND.search(atk.get("effect") or ""):
                 hand = t.zone(o, "hand")
@@ -765,6 +765,8 @@ class Match:
             coin = []                                   # the coin of "Flip a coin. If tails, this attack does nothing."
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: coin.append(t.flip(atk.get("name", ""))) or coin[-1]), a, d)
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
+            if atk.get("damage"):
+                spot["n"] = dmg                         # after Weakness and Resistance, in a circle on its spotlight
             note = "" if effect_played(atk) else " (only its damage: this app can't play the rest of this attack yet)"
             with t.step(f"for {dmg} damage{note}."):
                 if dmg:
