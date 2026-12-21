@@ -1167,7 +1167,8 @@ class Match:
             elif raw.get("category") == "Energy":
                 for pk in in_play:
                     add(f"energy:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk],
-                        "You already attached Energy this turn" if energy_done else None, group="Attach to", short=f"Attach to {self.name(pk)}")
+                        "You already attached Energy this turn" if energy_done else None, group="Attach to", short=f"Attach to {self.name(pk)}",
+                        plain=True)     # what it does is plain to see: most of the card in the hand does it
             elif raw.get("trainerType") == "Tool":
                 known = trainers.plan(raw)
                 kinds = {kind for (_, kind), _ in known or []}
