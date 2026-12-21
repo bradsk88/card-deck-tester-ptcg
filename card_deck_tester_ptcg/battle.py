@@ -19,7 +19,7 @@ from urllib.parse import quote, urlencode
 from card_deck_tester.battle import BattleZone
 
 from . import trainers
-from .rules import TYPE_SYMBOL, energy_provides
+from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides
 from .turns import can_pay
 
 ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
@@ -87,6 +87,13 @@ BENCH_COUNTERS = re.compile(r"(?:^|(?<=\. ))Put (\d+) damage counters? on (1|2|3
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
 PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
+# "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage." (Cross-Cut): a kind the card
+# says (stage, ex/V/EX/GX/VMAX by name, a type), or two with "or"; group 1 the kind, group 2 how much more (see Match.active_is)
+ONE_KIND = (r"(?:Evolution|Basic|Stage [12]) Pokémon|Pokémon(?: (?:ex|<em>ex</em>|\{ex\}|V|VMAX)|-EX|-GX)|"
+            r"(?:\{[GRWLPFDMNC]\}|Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless)(?: or (?:Grass|Fire|Water|"
+            r"Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless))? Pokémon")
+IF_ACTIVE_IS = re.compile(rf"If your opponent['’]s Active Pokémon is (?:an? )?((?:{ONE_KIND})(?: or (?:{ONE_KIND}))?), this attack does (\d+) more "
+                          r"damage\.")
 PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
@@ -95,7 +102,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
 
 
@@ -198,6 +205,28 @@ class Match:
     def is_pokemon(self, piece):
         return self.raw(piece).get("category") == "Pokemon"
 
+    def active_is(self, piece, kinds):
+        """Whether a Pokémon is one of the kinds an attack names (IF_ACTIVE_IS): "Evolution Pokémon", "Pokémon ex",
+        "{G} Pokémon", "Grass or Metal Pokémon", "Pokémon V or Pokémon-GX"."""
+        raw, name = self.raw(piece), self.name(piece)
+        types = set(raw.get("types") or [])
+        for kind in re.split(r" or (?=Pokémon|\{|Evolution|Basic|Stage)", kinds):
+            kind = kind.removesuffix(" Pokémon").replace("<em>ex</em>", "ex").replace("{ex}", "ex")
+            if kind == "Evolution" and raw.get("stage") not in (None, "Basic"):
+                return True
+            if kind in ("Basic", "Stage 1", "Stage 2") and raw.get("stage") == kind.replace(" ", ""):
+                return True
+            if kind.startswith("Pokémon"):
+                tag = kind.removeprefix("Pokémon").lstrip(" -")
+                if re.search(rf"[- ]{tag}$" if tag in ("EX", "GX") else rf" {tag}$", name):
+                    return True
+            elif re.fullmatch(r"\{\w\}", kind):
+                if SYMBOL_TYPE.get(kind[1]) in types:
+                    return True
+            elif any(t in types for t in kind.split(" or ")):
+                return True
+        return False
+
     def is_basic(self, piece):
         return self.is_pokemon(piece) and self.raw(piece).get("stage") == "Basic"
 
@@ -280,6 +309,8 @@ class Match:
             base += int(m.group(1)) * (a.marks // 10)
         if (m := IF_DAMAGED.search(text)) and d.marks:
             base += int(m.group(1))
+        if (m := IF_ACTIVE_IS.search(text)) and self.active_is(d, m.group(1)):
+            base += int(m.group(2))
         hand = self.t.zone(d.owner, "hand")
         if m := PER_HAND_CARD.search(text):
             per = int(m.group(1)) * len(hand)

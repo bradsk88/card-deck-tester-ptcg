@@ -327,6 +327,9 @@ def test_effects_that_need_no_choice():
     assert d.marks == 70
     t, mt, a, d = hit("If your opponent's Active Pokémon already has any damage counters on it, this attack does 60 more damage.", defender_marks=10)
     assert d.marks == 100
+    cross_cut = "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage."
+    t, mt, a, d = hit(cross_cut)
+    assert d.marks == 30 and effect_played(mt.attacks(a)[0])     # "Big" is a Basic Pokémon
     t, mt, a, d = hit("If your opponent's Active Pokémon has 4 or more damage counters on it, that Pokémon is Knocked Out.", "0", defender_marks=40)
     assert d.zone == "discard" and t.winner == 0           # Knocked Out (B has no Bench, so A wins)
     t, mt, a, d = hit("During your opponent's next turn, this Pokémon takes 50 less damage from attacks (after applying Weakness and Resistance).")
@@ -614,3 +617,30 @@ def test_damage_to_itself_can_knock_out_the_attacker():
     t, mt, a, d = face_off(mon("Att", 20, attacks=[("Go", ["Colorless"], "10", "This Pokémon also does 30 damage to itself.")]), mon("Big", 300))
     assert mt.strike(0, mt.attacks(a)[0])                 # A has no Bench: B wins
     assert a.zone == "discard"
+
+
+def test_more_damage_if_the_opponents_active_is_a_kind():
+    """Cross-Cut (Seviper sv02-137) and its siblings: stage, ex/V/EX/GX by name, a type, two kinds with "or"."""
+    def hit(kind, defender):
+        t, mt, a, d = face_off(mon("Att", attacks=[("Go", ["Colorless"], "30", f"If your opponent's Active Pokémon is {kind}, this attack "
+                                                   "does 50 more damage.")]), defender)
+        assert effect_played(mt.attacks(a)[0]), kind
+        mt.strike(0, mt.attacks(a)[0])
+        return d.marks
+    assert hit("an Evolution Pokémon", mon("Pawmo", 300, stage="Stage1", evolve_from="Pawmi")) == 80
+    assert hit("a Basic Pokémon", mon("Big", 300)) == 80
+    assert hit("a Stage 2 Pokémon", mon("Pawmo", 300, stage="Stage1")) == 30
+    assert hit("a Pokémon ex", mon("Miraidon ex", 300)) == 80
+    assert hit("a Pokémon ex", mon("Miraidon", 300)) == 30
+    assert hit("a Pokémon ex or Pokémon V", mon("Zarude V", 300)) == 80
+    assert hit("a Pokémon-EX", mon("Mewtwo-EX", 300)) == 80
+    assert hit("a {G} Pokémon", mon("Big", 300, types=("Grass",))) == 80
+    assert hit("a Grass or Metal Pokémon", mon("Big", 300, types=("Metal",))) == 80
+    assert hit("a Dragon Pokémon", mon("Big", 300)) == 30
+    t, mt, a, d = face_off(mon("Att", attacks=[("Cross-Cut", ["Colorless"], "30", "If your opponent’s Active Pokémon is an Evolution "
+                                                "Pokémon, this attack does 60 more damage.")]), mon("Big", 300, stage="Stage2"))
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 90     # older printings write ’
+    t, mt, a, d = face_off(mon("Att", attacks=[("Go", ["Colorless"], "30", "If your opponent's Active Pokémon is Poisoned, this attack does "
+                                                "50 more damage.")]), mon("Big", 300))
+    assert not effect_played(mt.attacks(a)[0])     # Special Conditions aren't played yet
