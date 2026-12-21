@@ -874,7 +874,7 @@ def test_fly_heads_shields_this_pokemon_tails_does_nothing():
     mt.strike(0, mt.attacks(a)[0])
     t.turn += 1
     mt.strike(1, mt.attacks(d)[0])
-    assert a.marks == 0 and a.tags == ["Poisoned"]       # damage only: the Poison still lands
+    assert a.marks == 0 and a.tags == ["Poisoned", "No damage"]       # damage only: the Poison still lands
     t.turn += 1
     assert mt.adjusted(80, d, a) == 80                   # one turn only
 
@@ -1007,3 +1007,30 @@ def test_switch_boss_and_generator_are_yours_to_play_and_to_choose():
     assert [mt.name(e) for e in b2.attached] == ["Fire Energy"] * 2
     t, mt = table([gen], [mon("A")], [mon("Big", 300)], deck=[FIRE])     # the rule: a Benched Pokémon of the type
     assert trainers.why_not(mt, 0, t.zone(0, "hand")[0]) == "No Benched Fire Pokémon"
+
+
+def test_protection_shows_as_a_tag_with_a_look_until_its_turn_ends():
+    """Fly on heads (damage and effects): 'Invincible'; less damage: '−N damage'; both shields on the table, off at the
+    end of the turn they cover. Special Conditions look turned or coloured."""
+    fly = ("Flip a coin. If tails, this attack does nothing. If heads, during your opponent's next turn, prevent all damage "
+           "from and effects of attacks done to this Pokémon.")
+    for seed in range(12):
+        t, mt, a, d = face_off(mon("Squawk", attacks=[("Fly", ["Colorless"], "60", fly)]), mon("Big", 300))
+        t.rng.seed(seed); mt.strike(0, mt.attacks(a)[0])
+        if mt.shielded(a) or a.state.get("guard"):
+            break
+    assert a.tags == ["Invincible"] and t.looks["Invincible"] == "shield"
+    mt.unguard()                                         # the attacker's turn ends: the turn it covers is still to come
+    assert a.tags == ["Invincible"]
+    t.turn += 1
+    mt.unguard()                                         # the turn it covers ends
+    assert a.tags == []
+    t, mt, a, d = face_off(mon("Shell", attacks=[("Roll", ["Colorless"], "", "During your opponent's next turn, this Pokémon "
+                                              "takes 50 less damage from attacks (after applying Weakness and Resistance).")]), mon("Big", 300))
+    mt.strike(0, mt.attacks(a)[0])
+    mt.inflict(a, ["Poisoned"])
+    assert a.tags == ["Poisoned", "−50 damage"] and t.looks["−50 damage"] == "shield"
+    t.turn += 1
+    mt.unguard()
+    assert a.tags == ["Poisoned"]
+    assert [t.looks[c] for c in ("Asleep", "Paralyzed", "Confused")] == ["left", "right", "upside-down"]

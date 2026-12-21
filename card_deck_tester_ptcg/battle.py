@@ -103,6 +103,9 @@ IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any dam
 # "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage." (Cross-Cut): a kind the card
 # says (stage, ex/V/EX/GX/VMAX by name, a type), or two with "or"; group 1 the kind, group 2 how much more (see Match.active_is)
 CONDITIONS = ("Asleep", "Burned", "Confused", "Paralyzed", "Poisoned")
+# how a tag makes the card look on the table: turned as the rules turn the card, a colour for the markers, a shield
+LOOKS = {"Asleep": "left", "Paralyzed": "right", "Confused": "upside-down", "Poisoned": "#a64dff", "Burned": "#ff7a1a",
+         "Invincible": "shield", "No damage": "shield"}
 TURNED = ("Asleep", "Confused", "Paralyzed")        # a Pokémon has one of these at a time (a new one replaces the old)
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "The Defending Pokémon
@@ -238,6 +241,7 @@ class Match:
     def __init__(self, table, raws):
         self.t, self.raws = table, raws
         table.limit, table.limit_label = self.hp, "HP"     # shown beside the Active's damage, Tools included
+        table.looks = dict(LOOKS)                          # guard_tag adds "−N damage"
         self.supporter_turn = None
         self.stadium_turn = {}      # player: the turn they last played a Stadium (one a turn)
         self.topdeck_turn = {}      # player: the turn they last used a Stadium's put-a-card-back (once a turn)
@@ -493,6 +497,7 @@ class Match:
                 t.draw(p, PRIZES, dst="prizes")
         p = first
         while True:
+            self.unguard()
             t.next_turn(p)
             if solo and p == 1:
                 p = 0
@@ -805,8 +810,10 @@ class Match:
                 self.inflict(onto, cs, n)
         if m := GUARD.search(text):
             a.state["guard"] = (t.turn + 1, int(m.group(1)), False)
+            self.guard_tag(a, f"−{m.group(1)} damage")
         if (m := PROTECT.search(text)) and (not m.group("flip") or won(m)):
             a.state["guard"] = (t.turn + 1, None, bool(m.group("fx")))
+            self.guard_tag(a, "Invincible" if m.group("fx") else "No damage")
             with t.step(f"During {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
@@ -918,7 +925,26 @@ class Match:
         keep = [c for c in piece.tags if c not in conds and not (c in TURNED and any(n in TURNED for n in conds))]
         if "Paralyzed" in conds:
             piece.state["paralyzed"] = self.t.turn
-        self.t.tag(piece, sorted(keep + list(conds), key=CONDITIONS.index))
+        self.t.tag(piece, sorted(keep + list(conds), key=lambda c: CONDITIONS.index(c) if c in CONDITIONS else len(CONDITIONS)))
+
+    # --- Protection from attacks next turn, shown as a tag (Invincible, No damage, −N damage) until that turn ends ---
+
+    def guard_tag(self, piece, tag):
+        piece.state["guard_tag"] = tag
+        self.t.looks.setdefault(tag, "shield")
+        self.t.tag(piece, [c for c in piece.tags if not self.is_guard_tag(piece, c)] + [tag])
+
+    @staticmethod
+    def is_guard_tag(piece, c):
+        return c in ("Invincible", "No damage") or (c.startswith("−") and c.endswith(" damage"))
+
+    def unguard(self):
+        """At a turn's end: the protection that lasted for it comes off its Pokémon."""
+        t = self.t
+        for x in t.pieces.values():
+            g = x.state.get("guard")
+            if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
+                t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
 
     def cure(self, piece, cond):
         self.t.tag(piece, [c for c in piece.tags if c != cond])
