@@ -201,6 +201,47 @@ def do_cost(mt, p, m, card):
             t.move(x, "discard")
 
 
+def ability_cost_cards(mt, p, m, card):
+    """The cards an Ability's discard cost may take: from the hand, or attached to the Pokémon using it (`card`)."""
+    test = kind_test(mt, m.group(2))
+    src = mt.t.zone(p, "hand") if m.group(3) == "your hand" else card.attached
+    return [x for x in src if test and test(x)]
+
+
+def ability_cost_n(m):
+    return 1 if m.group(1) in ("a", "an") else int(m.group(1))
+
+
+def ability_cost_worth(mt, p, m, card):
+    cands = ability_cost_cards(mt, p, m, card)
+    n = ability_cost_n(m)
+    if len(cands) < n:
+        return None
+    if m.group(3) != "your hand":
+        return -0.8 * n                                   # Energy already on a Pokémon
+    return -sum(need(mt, p, x) for x in sorted(cands, key=lambda x: need(mt, p, x))[:n]) / 3
+
+
+def do_ability_cost(mt, p, m, card):
+    """'You must discard ... in order to use this Ability' (Flashing Draw, Iono's Kilowattrel sv09-055; Trade): paid first."""
+    t = mt.t
+    cands, n = ability_cost_cards(mt, p, m, card), ability_cost_n(m)
+    got = choose_cards(mt, p, cands, n, f"Choose {'a card' if n == 1 else 'the cards'} to discard for {mt.name(card)}'s Ability",
+                       ai=sorted(cands, key=lambda x: need(mt, p, x))[:n], exact=True)
+    with t.step(f"{t.names[p]} discards {', '.join(mt.name(x) for x in got)}{' from ' + mt.name(card) if m.group(3) != 'your hand' else ''}.", p):
+        for x in got:
+            t.move(x, "discard")
+
+
+def until_n(mt, p, m):
+    return int(m.group(1)) - len(mt.t.zone(p, "hand"))
+
+
+def do_until(mt, p, m, card):
+    if (n := until_n(mt, p, m)) > 0:
+        draw(mt, p, n)
+
+
 def search_count(m):
     return int(m.group(2)) if m.group(2) else 1
 
@@ -446,6 +487,9 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You can (?:use|play) this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
     (r"You can (?:use|play) this card only when it is the last card in your hand\.", lambda mt, p, m, c: 0.0 if last_can(mt, p, m, c) else None,
      do_last, False),
+    (r"You must discard (a|an|\d+) (.+?) from (your hand|this Pokémon) in order to use this Ability\.", ability_cost_worth, do_ability_cost, False),
+    (r"Draw cards until you have (\d+) cards in your hand\.", lambda mt, p, m, c: draw_worth(mt, p, until_n(mt, p, m), 0) if until_n(mt, p, m) > 0 else None,
+     do_until, False),
     (r"Draw (\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, int(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
     (r"Discard your hand and draw (\d+) cards\.",
@@ -507,13 +551,14 @@ def plan(raw):
                     out = None
                     break
         if out and raw.get("trainerType") != "Tool" and any(
-                eff[2] in (do_hand, do_bench, do_attach_self) and kind_test(_ANY_MT, m.group(3)) is None for eff, m in out):
+                eff[2] in (do_hand, do_bench, do_attach_self) and kind_test(_ANY_MT, m.group(3)) is None
+                or eff[2] is do_ability_cost and kind_test(_ANY_MT, m.group(2)) is None for eff, m in out):
             out = None                                    # a search for a kind this app can't read yet
         _plans[key] = out or None
     return _plans[key]
 
 
-ONCE = re.compile(r"Once during your turn, you may (\w)(.*)", re.S)
+ONCE = re.compile(r"(You must discard .+? in order to use this Ability\. )?Once during your turn(?: \(before your attack\))?, you may (\w)(.*)", re.S)
 
 
 def ability_plan(raw, i):
@@ -523,7 +568,7 @@ def ability_plan(raw, i):
     m = ONCE.fullmatch((ab.get("effect") or "").strip())
     if not m:
         return None
-    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": m.group(1).upper() + m.group(2)})
+    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + m.group(2).upper() + m.group(3)})
 
 
 def worth(mt, p, card, pl=None):
@@ -544,11 +589,13 @@ def worth(mt, p, card, pl=None):
 CHOSEN_FOR_YOU = {}
 
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
-CAN = {do_switch: switch_can, do_gust: gust_can, do_generator: generator_can, do_last: last_can}
+CAN = {do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
+       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
-CAN_WHY = {do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon",
+CAN_WHY = {do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
+           do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand",
            do_generator: lambda m: f"No Benched {next((k for k, v in TYPE_SYMBOL.items() if v == m.group(3)), m.group(3))} Pokémon"}
 

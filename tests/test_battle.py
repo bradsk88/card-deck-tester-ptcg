@@ -1190,3 +1190,38 @@ def test_electrogenesis_attaches_a_searched_energy_to_itself():
     t, mt, a, d = table_with(ELECTRO, mon("Big", 300), deck=[energy("Lightning"), energy("Fire")])
     mt.use_abilities(0)                                       # the AI uses it
     assert [mt.name(x) for x in a.attached] == ["Lightning Energy"] and len(t.zone(0, "deck")) == 1
+
+
+FLASH = {**mon("Iono's Kilowattrel", 120, stage="Stage 1", types=("Lightning",)), "id": "t-kilowattrel", "abilities": [{"type": "Ability",
+         "name": "Flashing Draw", "effect": "You must discard a Basic {L} Energy from this Pokémon in order to use this Ability. "
+                                            "Once during your turn, you may draw cards until you have 6 cards in your hand."}]}
+TRADE = {**mon("Trader", 90), "id": "t-trade", "abilities": [{"type": "Ability", "name": "Trade",
+         "effect": "You must discard a card from your hand in order to use this Ability. Once during your turn, you may draw 2 cards."}]}
+
+
+def test_flashing_draw_discards_energy_from_itself_then_draws_up_to_6():
+    """ptcg#17: Flashing Draw (Iono's Kilowattrel sv09-055): its cost is a Basic {L} Energy on it; then draw to 6."""
+    deck = [mon(f"Filler{i}") for i in range(10)]
+    t, mt, a, d = table_with(FLASH, mon("Big", 300), deck=deck)
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert o["off"] == "Needs a Basic {L} Energy attached to discard"
+    t, mt, a, d = table_with(FLASH, mon("Big", 300), mine=[energy("Lightning")], deck=deck)
+    for x in t.zone(0, "deck")[:2]:
+        t.move(x, "hand")
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert o["label"] == "Use Flashing Draw" and "off" not in o
+    trainers.use_ability(mt, 0, a, 0)
+    assert a.attached == [] and len(t.zone(0, "hand")) == 6 and [mt.name(x) for x in t.zone(0, "discard")] == ["Lightning Energy"]
+
+
+def test_trade_discards_a_card_you_pick_from_your_hand_then_draws_2():
+    """A hand discard cost (Trade and 17 other Abilities' wording) is picked by the person before the draw."""
+    from card_deck_tester.battle import Pending
+    t, mt, a, d = table_with(TRADE, mon("Big", 300), deck=[mon(f"Filler{i}") for i in range(6)])
+    t.humans = {0}
+    assert next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")["off"] == "Needs a card in your hand to discard"
+    for x in t.zone(0, "deck")[:2]:
+        t.move(x, "hand")
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert t.pending["prompt"] == "Choose a card to discard for Trader's Ability"
