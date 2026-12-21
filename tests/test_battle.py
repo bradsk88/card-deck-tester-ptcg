@@ -1,3 +1,4 @@
+import pytest
 """Test battles with hand-built TCGdex card JSON."""
 
 import itertools
@@ -700,3 +701,35 @@ def test_the_active_pokemons_hp_goes_with_the_steps_and_again_when_it_changes():
     mt.raws["Big"] = {**mt.raws["Big"], "hp": 320}                     # e.g. a Tool that adds HP
     t.say("more")
     assert [o for o in t.steps[-1]["ops"] if o["op"] == "limit"] == [{"op": "limit", "uid": d.uid, "n": 320}]
+
+
+def test_a_person_picks_deck_search_cards_one_at_a_time_from_one_picture_per_card():
+    from card_deck_tester.battle import Pending
+    from card_deck_tester_ptcg import trainers
+    t, mt, a, d = face_off(CRAMORANT, mon("Big", 300))
+    cards = t.zone(1, "prizes")             # 6 copies of one Energy card
+    t.humans = {1}
+    with pytest.raises(Pending):
+        trainers.choose_cards(mt, 1, cards, 2, "Choose a card")
+    opts = t.pending["options"]
+    assert [o["id"] for o in opts] == [f"take:{cards[0].uid}", "done"] and t.pending["prompt"] == "Choose a card (1 of up to 2)"
+    t.choices, t.used = [f"take:{cards[0].uid}", f"take:{cards[1].uid}"], 0
+    assert trainers.choose_cards(mt, 1, cards, 2, "Choose a card") == cards[:2]
+    t.choices, t.used = [f"take:{cards[0].uid}", "done"], 0
+    assert trainers.choose_cards(mt, 1, cards, 2, "Choose a card") == cards[:1]
+    t.humans = set()
+    assert len(trainers.choose_cards(mt, 1, cards, 2, "Choose a card")) == 2     # the AI picks as before
+
+
+def test_a_person_picks_which_benched_pokemon_energy_assist_attaches_to():
+    from card_deck_tester.battle import Pending
+    on = lambda pk: [x.card.name for x in pk.attached]
+    t, mt, a, ember, pud = discard_attach_table("Attach a Basic Energy card from your discard pile to 1 of your Benched Pokémon.")
+    t.humans = {0}
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert {o["uids"][0] for o in t.pending["options"]} == {ember.uid, pud.uid}
+    t, mt, a, ember, pud = discard_attach_table("Attach a Basic Energy card from your discard pile to 1 of your Benched Pokémon.")
+    t.humans, t.choices = {0}, [f"onto:{pud.uid}"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert on(pud) == ["Water Energy"] and on(ember) == []          # the one picked, with the Energy that helps it

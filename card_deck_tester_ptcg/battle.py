@@ -697,7 +697,7 @@ class Match:
             trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
         if m := HAND_SEARCH.search(text):
             trainers.do_hand(self, a.owner, self._search(m), None)
-        if (m := DISCARD_ATTACH.search(text)) and (plan := self.discard_attach_plan(a, m)):
+        if (m := DISCARD_ATTACH.search(text)) and (plan := self.discard_attach_plan(a, m, ask=True)):
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:
                     t.attach(e, pk)
@@ -734,9 +734,10 @@ class Match:
                                                  min(dmg(x), left(x)), -left(x)), reverse=True)[:int(many)]     # ties: the nearest a Knock Out
         return [(x, dmg(x)) for x in bench if dmg(x)]
 
-    def discard_attach_plan(self, a, m):
+    def discard_attach_plan(self, a, m, ask=False):
         """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m`, `a` attacking: each
-        card where it brings an attack closest, one Pokémon only for \"1 of your\", one each for \"each of\"."""
+        card where it brings an attack closest, one Pokémon only for \"1 of your\", one each for \"each of\". With `ask`,
+        a person playing that side picks each Pokémon (the Energy is then the one that helps it most)."""
         t, p = self.t, a.owner
         sym = m.group(5) or TYPE_SYMBOL.get(m.group(6) or "")
         basic = bool(sym or m.group(6)) or "asic" in m.group(4)     # "a Fire Energy card": a basic one
@@ -758,6 +759,10 @@ class Match:
             if not pool or not cands:
                 break
             e, pk = max(((e, pk) for e in pool for pk in cands), key=lambda c: gain(*c))
+            if ask and len(cands) > 1 and (c := t.choose(p, "Choose the Pokémon to attach an Energy card from your discard pile to", [
+                    {"id": f"onto:{x.uid}", "label": f"Attach to {self.name(x)}", "short": "Attach here", "uids": [x.uid]} for x in cands])):
+                pk = t.pieces[int(c.split(":")[1])]
+                e = max(pool, key=lambda e: gain(e, pk))
             plan.append((e, pk))
             pool.remove(e)
             extra.setdefault(pk.uid, []).append(energy_provides(self.raw(e)))

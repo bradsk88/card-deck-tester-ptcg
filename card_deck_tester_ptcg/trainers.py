@@ -38,6 +38,28 @@ def pick(mt, p, cards, n):
     return sorted(cards, key=lambda x: -need(mt, p, x))[:n]
 
 
+def choose_cards(mt, p, cards, n, prompt, ai=None):
+    """Up to `n` of `cards` for `p` to take: a person picks them one at a time from pictures of them (one per card,
+    not per copy or printing), Done stopping early; the AI takes `ai` (default: `pick`)."""
+    t = mt.t
+    if p not in t.humans:
+        return pick(mt, p, cards, n) if ai is None else ai
+    got, left = [], list(cards)
+    while left and len(got) < n:
+        firsts = {}
+        for x in left:
+            firsts.setdefault(mt.name(x), x)
+        k = f" ({len(got) + 1} of up to {n})" if n > 1 else ""
+        opts = [{"id": f"take:{x.uid}", "label": mt.name(x), "uids": [x.uid], "pick": True} for x in firsts.values()]
+        c = t.choose(p, f"{prompt}{k}", opts + [{"id": "done", "label": "Done" if got else "Take none", "uids": []}])
+        if c == "done":
+            break
+        x = t.pieces[int(c.split(":")[1])]
+        got.append(x)
+        left.remove(x)
+    return got
+
+
 def count(word):
     return 1 if word in ("a", "an", "another") else int(word)
 
@@ -172,7 +194,8 @@ def do_bench(mt, p, m, card):
     t = mt.t
     test = kind_test(mt, m.group(3))
     found = sorted((x for x in t.zone(p, "deck") if test(x)), key=mt.setup_rank)
-    got = found[:min(search_count(m), 5 - len(t.zone(p, "bench")))]
+    k = min(search_count(m), 5 - len(t.zone(p, "bench")))
+    got = choose_cards(mt, p, found, k, "Choose a card from your deck to put on your Bench", found[:k])
     with t.step(f"{t.names[p]} searches their deck and benches {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
         for x in got:
             t.move(x, "bench")
@@ -194,7 +217,7 @@ def hand_worth(mt, p, m, card):
 def do_hand(mt, p, m, card):
     t = mt.t
     test = kind_test(mt, m.group(3))
-    got = pick(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m))
+    got = choose_cards(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m), "Choose a card from your deck to put into your hand")
     with t.step(f"{t.names[p]} searches their deck for {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
         for x in got:
             t.move(x, "hand")
@@ -209,7 +232,7 @@ def look_worth(mt, p, m, card):
 def do_look(mt, p, m, card):
     t = mt.t
     top = t.zone(p, "deck")[:int(m.group(1))]
-    got = pick(mt, p, top, int(m.group(2)))
+    got = choose_cards(mt, p, top, int(m.group(2)), f"Choose a card from the top {len(top)} of your deck to put into your hand")
     with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and takes {', '.join(mt.name(x) for x in got)}; "
                 f"the rest go to the bottom of the deck.", p):
         for x in got:
@@ -305,7 +328,7 @@ def rod_worth(mt, p, m, card):
 
 def do_rod(mt, p, m, card):
     t = mt.t
-    got = pick(mt, p, rod_cards(mt, p), int(m.group(1)))
+    got = choose_cards(mt, p, rod_cards(mt, p), int(m.group(1)), "Choose a card from your discard pile to shuffle into your deck")
     with t.step(f"{t.names[p]} shuffles {', '.join(mt.name(x) for x in got)} from their discard pile into their deck.", p):
         for x in got:
             t.move(x, "deck")
