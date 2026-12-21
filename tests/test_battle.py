@@ -308,3 +308,40 @@ def test_a_persons_attack_button_says_when_it_does_nothing():
     attack = next(o for o in mt.turn_options(0, False, False) if o["id"] == "attack:0")
     assert not attack.get("off") and attack["note"] == "Does nothing now: your opponent has 6 Prize cards left"
     assert effect_played(mt.attacks(a)[0])
+
+
+def test_effects_that_need_no_choice():
+    def hit(text, damage="30", attacker_hp=100, defender_marks=0, a_marks=0):
+        t, mt, a, d = face_off(mon("Att", attacker_hp, attacks=[("Go", ["Colorless"], damage, text)]), mon("Big", 300))
+        t.mark(d, defender_marks); t.mark(a, a_marks)
+        mt.strike(0, mt.attacks(a)[0])
+        return t, mt, a, d
+    t, mt, a, d = hit("This Pokémon also does 10 damage to itself.")
+    assert (a.marks, d.marks) == (10, 30) and effect_played(mt.attacks(a)[0])
+    t, mt, a, d = hit("Heal 20 damage from this Pokémon.", a_marks=50)
+    assert a.marks == 30
+    t, mt, a, d = hit("This attack does 10 more damage for each damage counter on this Pokémon.", a_marks=40)
+    assert d.marks == 70
+    t, mt, a, d = hit("If your opponent's Active Pokémon already has any damage counters on it, this attack does 60 more damage.", defender_marks=10)
+    assert d.marks == 100
+    t, mt, a, d = hit("If your opponent's Active Pokémon has 4 or more damage counters on it, that Pokémon is Knocked Out.", "0", defender_marks=40)
+    assert d.zone == "discard" and t.winner == 0           # Knocked Out (B has no Bench, so A wins)
+    t, mt, a, d = hit("During your opponent's next turn, this Pokémon takes 50 less damage from attacks (after applying Weakness and Resistance).")
+    assert mt.adjusted(80, d, a) == 80                    # not until the opponent's turn
+    t.turn += 1
+    assert mt.adjusted(80, d, a) == 30
+
+
+def test_paw_cket_pilfer_shuffles_a_card_from_their_hand_into_their_deck():
+    t, mt, a, d = face_off(mon("Meowth", attacks=[("Paw-cket Pilfer", ["Colorless"], "", "Choose a random card from your opponent's hand. "
+                                                   "Your opponent reveals that card and shuffles it into their deck.")]), mon("Big", 300))
+    t.draw(1, 3, src="prizes", dst="hand")
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(t.zone(1, "hand")) == 2 and len(t.zone(1, "deck")) == 1
+    assert any(o["op"] == "reveal" for s in t.steps for o in s["ops"])
+
+
+def test_damage_to_itself_can_knock_out_the_attacker():
+    t, mt, a, d = face_off(mon("Att", 20, attacks=[("Go", ["Colorless"], "10", "This Pokémon also does 30 damage to itself.")]), mon("Big", 300))
+    assert mt.strike(0, mt.attacks(a)[0])                 # A has no Bench: B wins
+    assert a.zone == "discard"

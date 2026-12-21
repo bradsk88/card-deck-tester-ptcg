@@ -42,12 +42,24 @@ NOT_EX_IF = re.compile(r"If your opponent's Active Pokémon isn't a Pokémon-EX,
 NOT_CONFUSED_IF = re.compile(r"If this Pokémon isn't Confused, this attack does nothing\.")
 LOCK = re.compile(r"During your next turn, this Pokémon can't (?:attack|use ([\w'’ -]+))\.")
 DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+) )?Energy from this Pokémon\.")
+# Effects on the attacker, the defender or the hands that need no choice (see Match.effects and Match.damage)
+SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
+HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
+GUARD = re.compile(r"During your opponent's next turn, this Pokémon takes (\d+) less damage from attacks \(after applying Weakness and "
+                   r"Resistance\)\.")
+PILFER = re.compile(r"Choose a random card from your opponent's hand\. Your opponent reveals that card and shuffles it into their deck\.")
+STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
+PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
+IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
+PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
-    r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF]
+    r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            IF_DAMAGED, PER_THEIR_BENCH]
 
 
 def coins(s):
@@ -184,6 +196,9 @@ class Match:
             out *= 2
         if damage and any(r.get("type") in types for r in self.raw(defender).get("resistances") or []):
             out = max(0, out - 30)
+        guard = defender.state.get("guard")      # (the turn it lasts for, how much less)
+        if out and guard and guard[0] == self.t.turn:
+            out = max(0, out - guard[1])
         return out
 
     def knocks_out(self, a, d):
@@ -196,6 +211,14 @@ class Match:
         if self.does_nothing(a, atk):
             return 0
         base = attack_damage(atk, n, flip)
+        text = atk.get("effect") or ""
+        if m := PER_THEIR_BENCH.search(text):
+            per = int(m.group(1)) * len(self.t.zone(d.owner, "bench"))
+            base = base + per if m.group(2) else per
+        if m := PER_OWN_COUNTER.search(text):
+            base += int(m.group(1)) * (a.marks // 10)
+        if (m := IF_DAMAGED.search(text)) and d.marks:
+            base += int(m.group(1))
         return base + trainers.tool_damage(self, a, d) if base else base
 
     def plural(self, n, word):
@@ -468,8 +491,39 @@ class Match:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
             self.after_effects(a, atk)
-        if d.marks < self.hp(d):
-            return False
+            self.effects(a, d, atk)
+        if d.marks >= self.hp(d) and self.knock_out(p, d):
+            return True
+        if a.zone == "active" and a.marks >= self.hp(a):     # e.g. the damage it does to itself
+            return self.knock_out(o, a)
+        return False
+
+    def effects(self, a, d, atk):
+        """What the attack does besides its damage and the attacker's own costs (after_effects)."""
+        t, text = self.t, atk.get("effect") or ""
+        if m := SELF_DAMAGE.search(text):
+            with t.step(f"{self.name(a)} does {m.group(1)} damage to itself.", a.owner):
+                t.mark(a, a.marks + int(m.group(1)))
+        if (m := HEAL_SELF.search(text)) and a.marks:
+            with t.step(f"{self.name(a)} heals {min(a.marks, int(m.group(1)))} damage.", a.owner):
+                t.mark(a, max(0, a.marks - int(m.group(1))))
+        if m := GUARD.search(text):
+            a.state["guard"] = (t.turn + 1, int(m.group(1)))
+        if (m := STRIKE_DOWN.search(text)) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
+            with t.step(f"{self.name(d)} has {d.marks // 10} damage counters, so it is Knocked Out.", a.owner):
+                t.mark(d, self.hp(d))
+        if PILFER.search(text) and (hand := t.zone(d.owner, "hand")):
+            x = t.rng.choice(hand)
+            with t.step(f"{t.names[d.owner]} reveals {self.name(x)} from their hand and shuffles it into their deck.", d.owner):
+                t.reveal(x)
+                t.move(x, "deck")
+                t.shuffle(d.owner)
+
+    def knock_out(self, p, d):
+        """`d` (the other side's) is Knocked Out: `p` takes Prize cards, the other side sends out a new Active
+        Pokémon. -> True if the game ended."""
+        t = self.t
+        o = 1 - p
         prizes = prize_value(self.raw(d))
         with t.step(f"{self.name(d)} is Knocked Out.", o):
             t.move(d, "discard", spill=True)
