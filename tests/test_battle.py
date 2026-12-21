@@ -204,7 +204,9 @@ def test_turn_options_say_why_a_move_is_off():
     a = t.zone(0, "active")[0]
     assert off(t, "attack:0") == "The player going first can't attack on their first turn"
     gadget = next(x for x in t.zone(0, "hand") if x.card.id == "Odd Gadget")
-    assert off(t, f"trainer:{gadget.uid}") == "Not played yet"
+    assert off(t, f"trainer:{gadget.uid}") == "This app can't play this card yet"
+    report = next(o for o in t.pending["options"] if o["id"] == f"trainer:{gadget.uid}")["report"]     # a link to report it, filled in
+    assert report.startswith("https://github.com/bradsk88/card-deck-tester-ptcg/issues/new?") and "Odd%20Gadget" in report
     e = next(x for x in t.zone(0, "hand") if x.card.id == "Fire Energy")
     t = live(deck, deck, choices + [f"energy:{e.uid}:{a.uid}"], seed)
     assert [x.card.id for x in t.pieces[a.uid].attached] == ["Fire Energy"]

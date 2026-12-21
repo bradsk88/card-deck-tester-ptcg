@@ -14,6 +14,7 @@ one on the Bench can. It plays a Trainer when it's worth something now (drawing 
 what it needs, switching in a Pokémon its Active Pokémon can Knock Out)."""
 
 import re
+from urllib.parse import quote, urlencode
 
 from card_deck_tester.battle import BattleZone
 
@@ -88,6 +89,17 @@ def attack_damage(attack, energy_count, flip):
     if re.search(r"Flip a coin\. If tails, this attack does nothing", text):
         return base if flip() else 0
     return base
+
+
+CANT_PLAY = "This app can't play this card yet"
+REPORT = "https://github.com/bradsk88/card-deck-tester-ptcg/issues/new"
+
+
+def report_url(raw, what, text):
+    """A new issue on this plugin, filled in with the card and the text battles can't play yet."""
+    name = f"{raw.get('name')} ({raw.get('id')})"
+    body = f"Card: {name}\nWhat: {what}\nText battles can't play yet:\n> {text or '(no text)'}\n"
+    return f"{REPORT}?{urlencode({'title': f'Battles: play {what} ({name})', 'body': body}, quote_via=quote)}"
 
 
 def effect_played(attack):
@@ -485,7 +497,7 @@ class Match:
             t.reveal(a, atk.get("name", ""))
             t.hit(a, d)
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
-            note = "" if effect_played(atk) else " (its other effect isn't played yet)"
+            note = "" if effect_played(atk) else " (only its damage: this app can't play the rest of this attack yet)"
             with t.step(f"for {dmg} damage{note}."):
                 if dmg:
                     t.mark(d, d.marks + dmg)
@@ -572,6 +584,9 @@ class Match:
         room = BENCH_SIZE - len(bench)
         opts = []
 
+        def unsupported(yes, raw):     # a card this app can't play yet: a link to report it
+            return {"report": report_url(raw, raw.get("name"), raw.get("effect"))} if yes else {}
+
         def add(id_, label, uids, off=None, **more):
             opts.append({"id": id_, "label": label, "uids": [x.uid for x in uids], **({"off": off} if off else {}), **more})
 
@@ -595,20 +610,21 @@ class Match:
                 known = trainers.plan(raw)
                 kinds = {kind for (_, kind), _ in known or []}
                 for pk in in_play:
-                    off = ("Not played yet" if not known else
+                    off = (CANT_PLAY if not known else
                            f"{self.name(pk)} already has a Tool" if any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached) else
                            "Only goes on a Basic Pokémon" if "hp" in kinds and not self.is_basic(pk) else None)
                     add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off, group="Attach to",
-                        short=f"Attach to {self.name(pk)}")
+                        short=f"Attach to {self.name(pk)}", **unsupported(not known, raw))
             elif raw.get("trainerType") in ("Item", "Supporter"):
                 supporter = raw["trainerType"] == "Supporter"
-                off = ("Not played yet" if not trainers.plan(raw) else
+                off = (CANT_PLAY if not trainers.plan(raw) else
                        "No Supporter on the first turn" if supporter and t.turn == 1 else
                        "You already played a Supporter this turn" if supporter and self.supporter_turn == t.turn else
                        "Can't be played now" if trainers.worth(self, p, x) is None else None)
-                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, note="Its choices are made for you for now", short="Play")
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, note="Its choices are made for you for now", short="Play",
+                    **unsupported(not trainers.plan(raw), raw))
             elif raw.get("trainerType"):
-                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], "Not played yet")
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], CANT_PLAY, **unsupported(True, raw))
         if active:
             a = active[0]
             cost = int(self.raw(a).get("retreat") or 0)
@@ -626,9 +642,11 @@ class Match:
                        f"{self.name(a)} can't use it this turn" if can_pay(atk.get("cost") or [], self.energies(a)) else
                        "Needs more Energy")
                 why = self.does_nothing(a, atk)
-                note = f"Does nothing now: {why}" if why else None if effect_played(atk) else "Its other effect isn't played yet"
+                gap = not why and not effect_played(atk)
+                note = f"Does nothing now: {why}" if why else "Only its damage: this app can't play the rest of it yet" if gap else None
                 add(f"attack:{i}", f"{atk.get('name')}{f' ({dmg})' if dmg else ''}", [a], off,
-                    **({"note": note} if note else {}))
+                    **({"note": note} if note else {}),
+                    **({"report": report_url(self.raw(a), atk.get("name"), atk.get("effect"))} if gap else {}))
         add("end", "End turn", [])
         return opts
 
