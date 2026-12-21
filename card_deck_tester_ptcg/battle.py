@@ -97,6 +97,11 @@ SNIPE = re.compile(r"(?:^|(?<=\. ))(?:This attack (?:also )?does|Does) (\d+) dam
                    r"( that has any damage counters on it)?( for each damage counter on that Pokémon)?\."
                    r"(?: (?:<em>)?\(Don't apply Weakness and Resistance for Benched Pokémon\.\)(?:</em>)?)?")
 BENCH_COUNTERS = re.compile(r"(?:^|(?<=\. ))Put (\d+) damage counters? on (1|2|3|each) of your opponent's Benched Pokémon\.")
+# An Ability played as the Pokémon is benched from the hand (Flying Entry, Hawlucha sv01-118; Galarian Zigzagoon
+# swsh1-117): groups 1-2 N of the Benched Pokémon, a counter each; 3-4 N counters on N of any of their Pokémon
+ENTRY_COUNTERS = re.compile(r"When you play this Pokémon from your hand onto your Bench during your turn, you may (?:choose (\d+) of your "
+                            r"opponent's Benched Pokémon and put (\d+) damage counters? on each of them|put (\d+) damage counters? on (\d+) "
+                            r"of your opponent's Pokémon)\.")
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
 PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
@@ -516,7 +521,8 @@ class Match:
                 p = 1 - p
                 continue
             self.play_trainers(p, late=False)
-            self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)])
+            if t.winner is not None or self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)]):
+                return
             if t.turn > 2:
                 self.evolve(p)
             self.attach_energy(p)
@@ -556,8 +562,8 @@ class Match:
             if kind == "Supporter":
                 self.supporter_turn = t.turn
             trainers.play(self, p, x)
-            if not late:
-                self.bench_basics(p, [y for y in t.zone(p, "hand") if self.is_basic(y)])
+            if not late and self.bench_basics(p, [y for y in t.zone(p, "hand") if self.is_basic(y)]):
+                return
 
     def attach_tools(self, p):
         """Each Tool that is played goes on a Pokémon without one: the Active Pokémon if it gains from it, else the
@@ -596,11 +602,12 @@ class Match:
         return (cheapest, -self.hp(piece))
 
     def bench_basics(self, p, basics):
+        """-> True if an Ability played as one comes down (ENTRY_COUNTERS) ended the game."""
         t = self.t
         room = BENCH_SIZE - len(t.zone(p, "bench"))
         basics = basics[:max(0, room)]
         if not basics:
-            return
+            return False
         with t.step(f"{t.names[p]} benches {', '.join(self.name(x) for x in basics)}.", p):
             for x in basics:
                 t.move(x, "bench")
@@ -608,6 +615,47 @@ class Match:
                 x.state["in"] = t.turn
                 if t.turn:     # not at setup, where both sides' cards go down unseen
                     t.reveal(x)
+        if t.turn:
+            for x in basics:
+                if self.entry_counters(p, x):
+                    return True
+        return False
+
+    def entry_counters(self, p, x):
+        """`x`'s Ability as it is benched from the hand (ENTRY_COUNTERS): damage counters on the other side's Pokémon, as
+        many as it says; a person picks them one by one (or not to use it), the AI those it Knocks Out first, then the
+        nearest a Knock Out. -> True if a Knock Out ended the game."""
+        t, o = self.t, 1 - p
+        for ab in self.raw(x).get("abilities") or []:
+            m = ENTRY_COUNTERS.search(ab.get("effect") or "")
+            if not m:
+                continue
+            many, per = (int(m.group(1)), int(m.group(2))) if m.group(1) else (int(m.group(4)), int(m.group(3)))
+            pool = list(t.zone(o, "bench") if m.group(1) else t.zone(o, "active") + t.zone(o, "bench"))
+            left = lambda y: self.hp(y) - y.marks
+            ranked = sorted(pool, key=lambda y: (10 * per >= left(y), prize_value(self.raw(y)) if 10 * per >= left(y) else 0, -left(y)), reverse=True)
+            picks = ranked[:many]
+            if p in t.humans and pool:
+                picks = []
+                while len(picks) < min(many, len(pool)):
+                    n = len(picks) + 1
+                    c = t.choose(p, f"{ab.get('name')}: choose a Pokémon to put {self.plural(per, 'damage counter')} on ({n} of {many})", [
+                        *({"id": f"counter:{y.uid}", "label": f"{self.name(y)}", "short": "Put it here", "uids": [y.uid]}
+                          for y in pool if y not in picks),
+                        {"id": "skip", "label": "Don't use it" if not picks else "Done", "uids": []}])
+                    if not c or c == "skip":
+                        break
+                    picks.append(t.pieces[int(c.split(":")[1])])
+            if not picks:
+                continue
+            with t.step(f"{self.name(x)}'s {ab.get('name')}: {self.plural(per, 'damage counter')} on "
+                        f"{', '.join(self.name(y) for y in picks)}.", p):
+                for y in picks:
+                    t.mark(y, y.marks + 10 * per)
+            for y in picks:
+                if y.zone in ("active", "bench") and y.marks >= self.hp(y) and self.knock_out(p, y):
+                    return True
+        return False
 
     def evolve(self, p):
         t = self.t
@@ -1094,6 +1142,8 @@ class Match:
             if not self.is_pokemon(x):
                 continue
             for i, ab in enumerate(self.raw(x).get("abilities") or []):
+                if ENTRY_COUNTERS.search(ab.get("effect") or ""):     # played as it is benched
+                    continue
                 add(f"ability:{x.uid}:{i}", f"{ab.get('type') or 'Ability'}: {ab.get('name')}", [x], ABILITY_OFF, short=ab.get("name"),
                     report=report_url(self.raw(x), ab.get("name"), ab.get("effect"), ability=True), report_label="Report missing ability")
         here = self.stadium()
@@ -1144,7 +1194,8 @@ class Match:
             x = t.pieces[int(ids[0])]
             pk = t.pieces[int(ids[1])] if len(ids) > 1 else None
             if kind == "bench":
-                self.bench_basics(p, [x])
+                if self.bench_basics(p, [x]):
+                    return True
             elif kind == "evolve":
                 with t.step(f"{t.names[p]} evolves {self.name(pk)} into {self.name(x)}.", p):
                     t.stack(x, pk)

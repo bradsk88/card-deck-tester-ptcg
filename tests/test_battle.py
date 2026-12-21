@@ -1080,10 +1080,68 @@ def test_cassiopeia_only_as_the_last_card_in_hand_takes_any_2_cards():
 
 def test_an_ability_is_greyed_with_a_report_missing_ability_link():
     """Abilities aren't played yet (dev, 2026-12-21): each Pokémon's, in hand or in play, shows greyed with a link."""
-    flyer = {**mon("Hawlucha"), "id": "t-haw", "abilities": [{"type": "Ability", "name": "Flying Entry",
-                                                             "effect": "When you play this Pokémon from your hand onto your Bench, ..."}]}
-    t, mt, a, d = table_with(flyer, mon("Big", 300))
+    dragon = {**mon("Miraidon"), "id": "t-mir", "abilities": [{"type": "Ability", "name": "Tandem Unit",
+                                                              "effect": "Once during your turn, you may search your deck for up to 2 ..."}]}
+    t, mt, a, d = table_with(dragon, mon("Big", 300))
     o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("ability:"))
-    assert o["label"] == "Ability: Flying Entry" and o["off"] == "This app can't play Abilities yet" and o["uids"] == [a.uid]
+    assert o["label"] == "Ability: Tandem Unit" and o["off"] == "This app can't play Abilities yet" and o["uids"] == [a.uid]
     assert o["report_label"] == "Report missing ability"
-    assert "title=Battles%3A%20play%20the%20Ability%20Flying%20Entry%20%28Hawlucha%20%28t-haw%29%29" in o["report"]
+    assert "title=Battles%3A%20play%20the%20Ability%20Tandem%20Unit%20%28Miraidon%20%28t-mir%29%29" in o["report"]
+
+
+FLYING_ENTRY = {**mon("Hawlucha", 70), "id": "t-haw", "abilities": [{"type": "Ability", "name": "Flying Entry", "effect":
+                "When you play this Pokémon from your hand onto your Bench during your turn, you may choose 2 of your opponent's "
+                "Benched Pokémon and put 1 damage counter on each of them."}]}
+ZIG_ENTRY = {**mon("Zigzagoon", 70), "id": "t-zig", "abilities": [{"type": "Ability", "name": "Headbutt Tantrum", "effect":
+             "When you play this Pokémon from your hand onto your Bench during your turn, you may put 1 damage counter on 1 of "
+             "your opponent's Pokémon."}]}
+
+
+def entry_table(entry, theirs, humans=()):
+    """Player 0: an Active, `entry` in hand, 2 Prize cards; player 1: theirs[0] Active, the rest Benched (hp, marks)."""
+    raws = {r["id"]: r for r in (mon("A"), entry)}
+    them = []
+    for i, (hp, marks) in enumerate(theirs):
+        r = mon(f"T{i}", hp)
+        raws[r["id"]] = r
+        them.append(r)
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(mon("A")), card(entry), card(mon("A")), card(mon("A"))], [*map(card, them)]], ["A", "B"], 1)
+    t.move(t.zone(0, "deck")[0], "active")
+    t.move(t.zone(0, "deck")[0], "hand")
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "prizes")
+    xs = list(t.zone(1, "deck"))
+    t.move(xs[0], "active")
+    for x in xs[1:]:
+        t.move(x, "bench")
+    for x, (hp, marks) in zip(xs, theirs):
+        x.marks = marks
+    t.turn, t.humans = 3, set(humans)
+    return t, Match(t, raws), xs
+
+
+def test_flying_entry_puts_a_counter_on_2_benched_pokemon_as_it_is_benched():
+    """ptcg#14: Hawlucha's Flying Entry (sv01-118) and Zigzagoon's wording; the AI takes a Knock Out first."""
+    from card_deck_tester.battle import Pending
+    t, mt, xs = entry_table(FLYING_ENTRY, [(100, 0), (60, 0), (60, 50), (60, 20)])
+    assert not any(o["id"].startswith("ability:") for o in mt.turn_options(0, False, False))     # played, not greyed
+    mt.bench_basics(0, list(t.zone(0, "hand")))
+    assert [x.marks for x in xs] == [0, 0, 0, 30]             # the one it Knocks Out (counters gone with it), then the nearest
+    assert xs[2].zone == "discard" and len(t.zone(0, "prizes")) == 1 and t.winner is None     # Knocked Out: a Prize card
+    t, mt, xs = entry_table(FLYING_ENTRY, [(100, 0), (60, 0), (60, 0)], humans=[0])
+    t.choices = [f"counter:{xs[1].uid}", "skip"]
+    mt.bench_basics(0, list(t.zone(0, "hand")))
+    assert [x.marks for x in xs] == [0, 10, 0]                 # a person may stop after one
+    t, mt, xs = entry_table(FLYING_ENTRY, [(100, 0), (60, 0)], humans=[0])
+    t.choices = ["skip"]
+    mt.bench_basics(0, list(t.zone(0, "hand")))
+    assert [x.marks for x in xs] == [0, 0]                     # or not use it
+    t, mt, xs = entry_table(FLYING_ENTRY, [(100, 0), (60, 0)], humans=[0])
+    with pytest.raises(Pending):
+        mt.bench_basics(0, list(t.zone(0, "hand")))
+    assert t.pending["prompt"] == "Flying Entry: choose a Pokémon to put 1 damage counter on (1 of 2)"
+    assert [o["id"] for o in t.pending["options"]] == [f"counter:{xs[1].uid}", "skip"]     # Benched only
+    t, mt, xs = entry_table(ZIG_ENTRY, [(60, 50), (60, 0)])
+    mt.bench_basics(0, list(t.zone(0, "hand")))
+    assert xs[0].zone == "discard" and t.zone(1, "active") == [xs[1]]     # any of their Pokémon: the Active too
