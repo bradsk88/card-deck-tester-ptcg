@@ -94,6 +94,17 @@ ONE_KIND = (r"(?:Evolution|Basic|Stage [12]) Pokémon|Pokémon(?: (?:ex|<em>ex</
             r"Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless))? Pokémon")
 IF_ACTIVE_IS = re.compile(rf"If your opponent['’]s Active Pokémon is (?:an? )?((?:{ONE_KIND})(?: or (?:{ONE_KIND}))?), this attack does (\d+) more "
                           r"damage\.")
+# Cards from your deck into your hand (Lead, Zubat sv06.5-027), the way the Trainers that do it are played (trainers.do_hand):
+# group 1 how many (None: 1), group 2 the kind, one trainers.kind_test knows
+_TYPES = "|".join(SYMBOL_TYPE.values())
+SEARCH_KIND = (rf"(?:Pokémon|Evolution Pokémon|Basic Pokémon|[Bb]asic Energy|Energy|Supporter|Item|Stadium|Pokémon Tool|Trainer|"
+               rf"(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Pokémon|(?:[Bb]asic )?(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Energy)(?: cards?)?")
+HAND_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_KIND}), reveal (?:it|them), and put (?:it|them) into your hand\. "
+                         r"Then,? shuffle your deck\.")
+# "If you have at least 3 {D} Energy in play, this attack does 50 more damage." (Darkfall, Absol sv06.5-030): Energy cards of
+# that type (any, for "Energy") attached to your Pokémon in play; group 1 how many, group 2 the type, group 3 how much more
+IF_ENERGY_IN_PLAY = re.compile(rf"If you have (?:at least )?(\d+) (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy in play, this attack does (\d+) "
+                               r"more damage\.")
 PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
@@ -102,7 +113,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
 
 
@@ -204,6 +215,11 @@ class Match:
 
     def is_pokemon(self, piece):
         return self.raw(piece).get("category") == "Pokemon"
+
+    @staticmethod
+    def _search(m):
+        """A HAND_SEARCH match in trainers' terms: group 2 the count (None: 1), group 3 the kind."""
+        return type("M", (), {"group": lambda _, i: {2: m.group(1), 3: m.group(2)}[i]})()
 
     def active_is(self, piece, kinds):
         """Whether a Pokémon is one of the kinds an attack names (IF_ACTIVE_IS): "Evolution Pokémon", "Pokémon ex",
@@ -311,6 +327,11 @@ class Match:
             base += int(m.group(1))
         if (m := IF_ACTIVE_IS.search(text)) and self.active_is(d, m.group(1)):
             base += int(m.group(2))
+        if m := IF_ENERGY_IN_PLAY.search(text):
+            sym = m.group(2) or (TYPE_SYMBOL[m.group(3)] if m.group(3) else None)
+            mine = [x for z in ("active", "bench") for x in self.t.zone(a.owner, z)]
+            if sum(sym is None or sym in e for x in mine for e in self.energies(x)) >= int(m.group(1)):
+                base += int(m.group(4))
         hand = self.t.zone(d.owner, "hand")
         if m := PER_HAND_CARD.search(text):
             per = int(m.group(1)) * len(hand)
@@ -598,6 +619,8 @@ class Match:
             worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
         if m := DISCARD_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m))
+        if m := HAND_SEARCH.search(text):
+            worth += 10 * (trainers.hand_worth(self, p, self._search(m), None) or 0)
         for x, dmg in self.snipe_plan(a, text):
             worth += min(dmg, self.hp(x) - x.marks) + (100 * prize_value(self.raw(x)) if x.marks + dmg >= self.hp(x) else 0)
         hand = len(t.zone(d.owner, "hand"))
@@ -671,6 +694,8 @@ class Match:
         if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
             n, kind = m.group(1) or m.group(2), m.group(3)
             trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
+        if m := HAND_SEARCH.search(text):
+            trainers.do_hand(self, a.owner, self._search(m), None)
         if (m := DISCARD_ATTACH.search(text)) and (plan := self.discard_attach_plan(a, m)):
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:

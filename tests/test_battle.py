@@ -644,3 +644,47 @@ def test_more_damage_if_the_opponents_active_is_a_kind():
     t, mt, a, d = face_off(mon("Att", attacks=[("Go", ["Colorless"], "30", "If your opponent's Active Pokémon is Poisoned, this attack does "
                                                 "50 more damage.")]), mon("Big", 300))
     assert not effect_played(mt.attacks(a)[0])     # Special Conditions aren't played yet
+
+
+def table_with(attacker, defender, mine=(), deck=()):
+    """`attacker` Active with the cards in `mine` attached, its deck `deck`, against `defender`."""
+    raws = {r["id"]: r for r in (attacker, defender, *mine, *deck)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(attacker), *map(card, mine), *map(card, deck)], [card(defender)]], ["A", "B"], 1)
+    a, *rest = t.zone(0, "deck")
+    t.move(a, "active")
+    for e in rest[:len(mine)]:
+        t.attach(e, a)
+    d, = t.zone(1, "deck")
+    t.move(d, "active")
+    t.turn = 3
+    return t, Match(t, raws), a, d
+
+
+def test_lead_puts_a_supporter_from_the_deck_into_the_hand():
+    """Lead (Zubat sv06.5-027), and searches for other kinds the same way."""
+    lead = mon("Zubat", attacks=[("Lead", ["Colorless"], "", "Search your deck for a Supporter card, reveal it, and put it into your hand. "
+                                  "Then, shuffle your deck.")])
+    t, mt, a, d = table_with(lead, mon("Big", 300), deck=[NEST, RESEARCH, FIRE])
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Professor's Research"] and len(t.zone(0, "deck")) == 2
+    energies = mon("Att", attacks=[("Go", ["Colorless"], "", "Search your deck for up to 2 basic Energy cards, reveal them, and put them into "
+                                    "your hand. Then, shuffle your deck.")])
+    t, mt, a, d = table_with(energies, mon("Big", 300), deck=[FIRE, NEST, FIRE, FIRE])
+    mt.strike(0, mt.attacks(a)[0])
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy"] * 2
+    melony = mon("Att", attacks=[("Go", ["Colorless"], "", "Search your deck for up to 2 Melony cards, reveal them, and put them into your "
+                                  "hand. Then, shuffle your deck.")])
+    assert not effect_played(table_with(melony, mon("Big", 300))[1].attacks(table_with(melony, mon("Big", 300))[2])[0])
+
+
+def test_darkfall_does_more_with_enough_energy_of_its_type_in_play():
+    """Darkfall (Absol sv06.5-030): 'at least 3 {D} Energy in play'."""
+    absol = mon("Absol", attacks=[("Darkfall", ["Darkness"], "30", "If you have at least 3 {D} Energy in play, this attack does 50 more damage.")])
+    dark = energy("Darkness")
+    for mine, marks in (([dark] * 3, 80), ([dark, dark, FIRE], 30)):
+        t, mt, a, d = table_with(absol, mon("Big", 300), mine=mine)
+        assert effect_played(mt.attacks(a)[0])
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == marks

@@ -59,6 +59,20 @@ def kind_test(mt, kind):
         return lambda x: is_basic_energy(mt.raw(x)) and m.group(1) in energy_provides(mt.raw(x))
     if m := re.fullmatch(r'Supporter(?: card)? that has "(.+)" in its name', kind):
         return lambda x: mt.raw(x).get("trainerType") == "Supporter" and m.group(1) in mt.name(x)
+    if kind in ("Supporter", "Item", "Stadium", "Pokémon Tool"):
+        return lambda x: mt.raw(x).get("trainerType") == kind.removeprefix("Pokémon ")
+    if kind == "Trainer":
+        return lambda x: mt.raw(x).get("category") == "Trainer"
+    if kind == "Energy":
+        return lambda x: mt.raw(x).get("category") == "Energy"
+    # a type: "{R} Pokémon", "Fire Pokémon", "Water Energy" / "basic {W} Energy" (basic Energy of that type)
+    if m := re.fullmatch(rf"(?:([Bb]asic) )?(?:\{{([{SYMBOLS}])\}}|({'|'.join(TYPE_SYMBOL)})) (Pokémon|Energy)", kind):
+        sym = m.group(2) or TYPE_SYMBOL[m.group(3)]
+        if m.group(4) == "Pokémon":
+            return None if m.group(1) else lambda x: mt.is_pokemon(x) and sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []}
+        return lambda x: is_basic_energy(mt.raw(x)) and sym in energy_provides(mt.raw(x))
+    if kind == "basic Energy":
+        return lambda x: is_basic_energy(mt.raw(x))
     return None
 
 
