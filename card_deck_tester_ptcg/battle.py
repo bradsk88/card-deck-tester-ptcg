@@ -25,8 +25,8 @@ ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
          BattleZone("discard", "Discard pile", "pile", area="right", line=1),
          BattleZone("prizes", "Prize cards", "spread", hidden=True, area="left", line=0),
          BattleZone("active", "Active", "slot", line=0),
-         BattleZone("bench", "Bench", "row", line=1),
-         BattleZone("hand", "Hand", "hand", line=2)]
+         BattleZone("bench", "Bench", "row", line=0, size=5),     # beside the Active Pokémon
+         BattleZone("hand", "Hand", "hand", line=1)]
 BENCH_SIZE = 5
 PRIZES = 6
 ALL_TYPES = set(TYPE_SYMBOL.values())
