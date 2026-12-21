@@ -18,6 +18,7 @@ class PokemonTCG(Game):
     any_resource = "accepts any energy"
     battle_zones = battle.ZONES
     variant_word = "printing"   # another set's card with the same name
+    support_label = "A Trainer"   # Deck Lab: a card with no attack cost that is no Energy
     unpaid_label = "off-type"   # a recommendation with an attack cost the deck's Energy types can't pay
     measure = "damage"          # Analyze charts the damage done each turn
 
