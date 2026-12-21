@@ -377,6 +377,70 @@ def test_call_for_family_benches_basics_from_the_deck():
     assert len(t.zone(0, "bench")) == 1                   # only what the deck has
 
 
+def hand_table(text, hand, damage=""):
+    """face_off against a defender holding `hand` (raw cards), the attacker's one attack being `text`."""
+    att = mon("Att", attacks=[("Go", ["Colorless"], damage, text)])
+    big = mon("Big", 300)
+    raws = {r["id"]: r for r in [att, big, COLORLESS, *hand]}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(att), card(COLORLESS)], [card(big)] + [card(r) for r in hand]], ["A", "B"], 1)
+    a, e = t.zone(0, "deck")
+    d, *rest = t.zone(1, "deck")
+    t.move(a, "active"); t.attach(e, a); t.move(d, "active")
+    for x in rest:
+        t.move(x, "hand")
+    t.turn = 3
+    mt = Match(t, raws)
+    assert effect_played(mt.attacks(a)[0]), text
+    return t, mt, a, d
+
+
+def test_random_cards_from_their_hand_every_wording():
+    five = [EMBER] * 5
+    for text, hand_left, discard, deck in [
+            ("Choose 1 card from your opponent's hand without looking and discard it.", 4, 1, 0),
+            ("Choose 2 random cards from your opponent's hand. Your opponent reveals those cards and shuffles them into their deck.", 3, 0, 2),
+            ("Choose 1 card from your opponent's hand without looking. Look at the card you chose, then have your opponent shuffle "
+             "that card into his or her deck.", 4, 0, 1),
+            ("Choose a random card from your opponent's hand. Your opponent reveals that card and shuffles it into his or her deck.", 4, 0, 1),
+            ("Discard random cards from your opponent's hand until they have 3 cards in their hand.", 3, 2, 0),
+            ("If your opponent has 6 or more cards in his or her hand, discard a number of cards without looking until your opponent "
+             "has 6 cards left in his or her hand.", 5, 0, 0)]:
+        t, mt, a, d = hand_table(text, five)
+        mt.strike(0, mt.attacks(a)[0])
+        assert (len(t.zone(1, "hand")), len(t.zone(1, "discard")), len(t.zone(1, "deck"))) == (hand_left, discard, deck), text
+
+
+def test_random_discard_on_heads_only():
+    results = set()
+    for seed in range(12):
+        t, mt, a, d = hand_table("Flip a coin. If heads, discard a random card from your opponent's hand.", [EMBER] * 3)
+        t.rng.seed(seed)
+        mt.strike(0, mt.attacks(a)[0])
+        heads = [o["heads"] for s in t.steps for o in s["ops"] if o["op"] == "flip"]
+        assert len(heads) == 1 and len(t.zone(1, "discard")) == (1 if heads[0] else 0)
+        results.add(heads[0])
+    assert results == {True, False}
+
+
+def test_damage_counting_their_hand():
+    item = trainer("Ball", "Item", "x")
+    sup = trainer("Prof", "Supporter", "x")
+    for text, damage, hand, want in [
+            ("This attack does 20 damage for each card in your opponent's hand.", "20×", [EMBER] * 4, 80),
+            ("This attack does 10 more damage for each card in your opponent's hand.", "30+", [EMBER] * 2, 50),
+            ("Your opponent reveals their hand. This attack does 30 damage for each Trainer card you find there.", "30×", [item, sup, EMBER], 60),
+            ("Your opponent reveals their hand. This attack does 50 damage for each Supporter card you find there.", "50×", [item, sup], 50),
+            ("If your opponent has 3 or fewer cards in their hand, this attack does 90 more damage.", "60+", [EMBER] * 3, 150),
+            ("If your opponent has 3 or fewer cards in their hand, this attack does 90 more damage.", "60+", [EMBER] * 4, 60)]:
+        t, mt, a, d = hand_table(text, hand, damage)
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == want, text
+    t, mt, a, d = hand_table("Your opponent reveals their hand.", [item, EMBER], "10")
+    mt.strike(0, mt.attacks(a)[0])
+    assert "Att uses Go (seeing B's hand: Ball, Embling) for 10 damage." in logs(t)
+
+
 def test_damage_to_itself_can_knock_out_the_attacker():
     t, mt, a, d = face_off(mon("Att", 20, attacks=[("Go", ["Colorless"], "10", "This Pokémon also does 30 damage to itself.")]), mon("Big", 300))
     assert mt.strike(0, mt.attacks(a)[0])                 # A has no Bench: B wins

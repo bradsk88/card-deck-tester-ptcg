@@ -48,8 +48,27 @@ SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 GUARD = re.compile(r"During your opponent's next turn, this Pokémon takes (\d+) less damage from attacks \(after applying Weakness and "
                    r"Resistance\)\.")
-PILFER = re.compile(r"Choose a random card from your opponent's hand\. Your opponent reveals that card and shuffles it into their deck\.")
-KNOCK_OFF = re.compile(r"Discard a random card from your opponent's hand\.")
+# Cards from the opponent's hand, picked at random (or "without looking"): discarded (KNOCK_OFF) or shuffled into
+# their deck (PILFER), some only on heads; group 1 the coin, group 2 how many ("a", "1", "2")
+THEIR = r"(?:their|his or her)"
+FLIP_IF = r"(?:^|(?<=\. ))(Flip a coin\. If heads, )?"     # a sentence of its own, not "For each heads, discard ..."
+KNOCK_OFF = re.compile(FLIP_IF + r"(?:[Dd]iscard a random card from your opponent's hand|[Cc]hoose (a|\d+) cards? from your opponent's "
+                       r"hand without looking and discard (?:it|them))\.")
+PILFER = re.compile(FLIP_IF + r"(?:[Cc]hoose (a|\d+) random cards? from your opponent's hand\. Your opponent reveals (?:that card|those "
+                    rf"cards) and shuffles (?:it|them) into {THEIR} deck|[Cc]hoose (a|\d+) cards? from your opponent's hand without "
+                    rf"looking\. Look at (?:the|that) cards? you chose, then have your opponent shuffle (?:that card|those cards) into "
+                    rf"{THEIR} deck)\.")
+# random cards discarded until the opponent has N in hand: group 1 the N
+HAND_DOWN_TO = re.compile(rf"(?:^|(?<=\. ))(?:Discard random cards from your opponent's hand until they have (\d+) cards in their hand|If your "
+                          rf"opponent has \d+ or more cards in {THEIR} hand, discard a number of cards without looking until your "
+                          rf"opponent has (\d+) cards left in {THEIR} hand)\.")
+REVEAL_HAND = re.compile(rf"(?:Your opponent reveals {THEIR} hand|Look at your opponent's hand)\.")
+# damage that counts the opponent's hand
+PER_HAND_CARD = re.compile(r"(?:This attack does|Does) (\d+) (more )?damage (?:for each card|times the number of cards) in your "
+                           r"opponent's hand\.")
+PER_HAND_KIND = re.compile(r"This attack does (\d+) damage for each (Trainer|Supporter|Energy) card you find there\.")
+IF_HAND_ENERGY = re.compile(r"If you find any Energy cards there, this attack does (\d+) more damage\.")
+IF_FEW_IN_HAND = re.compile(rf"If your opponent has (\d+) or fewer cards in {THEIR} hand, this attack does (\d+) more damage\.")
 # like the Trainers that do it (trainers.do_bench): "a", "up to 2" or "2" Basic Pokémon from the deck onto the Bench
 BENCH_SEARCH = re.compile(r"Search your deck for (?:up to (\d+)|a|an|(\d+)) (Basic Pokémon|Basic [\w.'-]+'s Pokémon) and put (?:it|them) "
                           r"onto your Bench\. (?:Then, shuffle your deck|Shuffle your deck afterward)\.")
@@ -63,8 +82,9 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, BENCH_SEARCH, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, PER_THEIR_BENCH]
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            IF_DAMAGED, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
 
 
 def coins(s):
@@ -235,7 +255,23 @@ class Match:
             base += int(m.group(1)) * (a.marks // 10)
         if (m := IF_DAMAGED.search(text)) and d.marks:
             base += int(m.group(1))
+        hand = self.t.zone(d.owner, "hand")
+        if m := PER_HAND_CARD.search(text):
+            per = int(m.group(1)) * len(hand)
+            base = base + per if m.group(2) else per
+        if m := PER_HAND_KIND.search(text):
+            base = int(m.group(1)) * sum(map(self.kind_of(m.group(2)), hand))     # "30×": the count times 30, not plus
+        if (m := IF_HAND_ENERGY.search(text)) and any(map(self.kind_of("Energy"), hand)):
+            base += int(m.group(1))
+        if (m := IF_FEW_IN_HAND.search(text)) and len(hand) <= int(m.group(1)):
+            base += int(m.group(2))
         return base + trainers.tool_damage(self, a, d) if base else base
+
+    def kind_of(self, kind):
+        """A test for a card kind an attack counts: Trainer, Supporter or Energy."""
+        if kind == "Supporter":
+            return lambda x: self.raw(x).get("trainerType") == "Supporter"
+        return lambda x: self.raw(x).get("category") == kind
 
     def plural(self, n, word):
         return f"{n} {word}{'' if n == 1 else 's'}"
@@ -500,6 +536,10 @@ class Match:
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             t.reveal(a, atk.get("name", ""))
             t.hit(a, d)
+            if REVEAL_HAND.search(atk.get("effect") or ""):
+                hand = t.zone(o, "hand")
+                with t.step(f"(seeing {t.names[o]}'s hand: {', '.join(self.name(x) for x in hand) or 'no cards'})"):     # one line: "uses X (seeing ...) for 60 damage."
+                    pass
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
             note = "" if effect_played(atk) else " (only its damage: this app can't play the rest of this attack yet)"
             with t.step(f"for {dmg} damage{note}."):
@@ -528,20 +568,28 @@ class Match:
         if (m := STRIKE_DOWN.search(text)) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
             with t.step(f"{self.name(d)} has {d.marks // 10} damage counters, so it is Knocked Out.", a.owner):
                 t.mark(d, self.hp(d))
-        if PILFER.search(text) and (hand := t.zone(d.owner, "hand")):
-            x = t.rng.choice(hand)
-            with t.step(f"{t.names[d.owner]} reveals {self.name(x)} from their hand and shuffles it into their deck.", d.owner):
-                t.reveal(x)
-                t.move(x, "deck")
-                t.shuffle(d.owner)
         if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
             n, kind = m.group(1) or m.group(2), m.group(3)
             trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
-        if KNOCK_OFF.search(text) and (hand := t.zone(d.owner, "hand")):
-            x = t.rng.choice(hand)
-            with t.step(f"{t.names[d.owner]} discards {self.name(x)} from their hand at random.", d.owner):
+        for pattern, where in ((KNOCK_OFF, "discard"), (PILFER, "deck")):
+            if (m := pattern.search(text)) and t.zone(d.owner, "hand") and (not m.group(1) or t.flip(atk.get("name", ""))):
+                hand = t.zone(d.owner, "hand")
+                n = next((trainers.count(g) for g in m.groups()[1:] if g), 1)
+                self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
+        if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
+            self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
+
+    def take_from_hand(self, p, cards, where):
+        """`cards` from `p`'s hand, shown, to their discard pile or shuffled into their deck."""
+        t = self.t
+        names = ", ".join(self.name(x) for x in cards)
+        what = "discards" if where == "discard" else "shuffles"
+        with t.step(f"{t.names[p]} {what} {names} from their hand{'' if where == 'discard' else ' into their deck'}.", p):
+            for x in cards:
                 t.reveal(x)
-                t.move(x, "discard")
+                t.move(x, where)
+            if where == "deck":
+                t.shuffle(p)
 
     def knock_out(self, p, d):
         """`d` (the other side's) is Knocked Out: `p` takes Prize cards, the other side sends out a new Active
