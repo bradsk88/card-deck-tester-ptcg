@@ -351,6 +351,32 @@ def test_knock_off_discards_a_random_card_from_their_hand():
     assert any(o["op"] == "reveal" for s in t.steps for o in s["ops"])
 
 
+def bench_search_table(text, basics=3):
+    """face_off, with `basics` Embling in the attacker's deck and an attack that searches the deck for them."""
+    att = mon("Morpeko", attacks=[("Call for Family", ["Colorless"], "", text)])
+    raws = {r["id"]: r for r in (att, COLORLESS, EMBER, SPROUT)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(att), card(COLORLESS)] + [card(EMBER)] * basics, [card(SPROUT)]], ["A", "B"], 1)
+    a, e, *_ = t.zone(0, "deck")
+    d, = t.zone(1, "deck")
+    t.move(a, "active"); t.attach(e, a); t.move(d, "active")
+    t.turn = 3
+    return t, Match(t, raws), a
+
+
+def test_call_for_family_benches_basics_from_the_deck():
+    for text, n in [("Search your deck for up to 2 Basic Pokémon and put them onto your Bench. Then, shuffle your deck.", 2),
+                    ("Search your deck for a Basic Pokémon and put it onto your Bench. Shuffle your deck afterward.", 1),
+                    ("Search your deck for 2 Basic Pokémon and put them onto your Bench. Shuffle your deck afterward.", 2)]:
+        t, mt, a = bench_search_table(text)
+        assert effect_played(mt.attacks(a)[0])
+        mt.strike(0, mt.attacks(a)[0])
+        assert [x.card.name for x in t.zone(0, "bench")] == ["Embling"] * n, text
+    t, mt, a = bench_search_table("Search your deck for up to 2 Basic Pokémon and put them onto your Bench. Then, shuffle your deck.", basics=1)
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(t.zone(0, "bench")) == 1                   # only what the deck has
+
+
 def test_damage_to_itself_can_knock_out_the_attacker():
     t, mt, a, d = face_off(mon("Att", 20, attacks=[("Go", ["Colorless"], "10", "This Pokémon also does 30 damage to itself.")]), mon("Big", 300))
     assert mt.strike(0, mt.attacks(a)[0])                 # A has no Bench: B wins
