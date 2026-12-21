@@ -102,6 +102,23 @@ BENCH_COUNTERS = re.compile(r"(?:^|(?<=\. ))Put (\d+) damage counters? on (1|2|3
 ENTRY_COUNTERS = re.compile(r"When you play this Pokémon from your hand onto your Bench during your turn, you may (?:choose (\d+) of your "
                             r"opponent's Benched Pokémon and put (\d+) damage counters? on each of them|put (\d+) damage counters? on (\d+) "
                             r"of your opponent's Pokémon)\.")
+# Abilities that take away a Pokémon's Retreat Cost while they hold (Voltaic Float, Zapdos ex sv03.5-145): (wording, whose:
+# "self" this Pokémon, "all"/"basic" each of yours in play, test(match, Match, the Pokémon retreating)). Match.free_retreat
+_TYPE = r"(?:\{(\w)\}|([A-Z][a-z]+))"
+_kind = lambda m: m.group(1) or TYPE_SYMBOL.get(m.group(2) or "", "?") if m.re.groups else None
+_has = lambda m, mt, x: any(_kind(m) in e for e in mt.energies(x)) if m.lastindex else bool(mt.energies(x))
+FREE_RETREAT = [(re.compile(pat), whose, test) for pat, whose, test in [
+    (rf"If this Pokémon has any(?: {_TYPE})? Energy attached(?: to it)?, it has no Retreat Cost\.", "self", _has),
+    (r"If this Pokémon has no Energy attached(?: to it)?, it has no Retreat Cost\.", "self", lambda m, mt, x: not mt.energies(x)),
+    (r"If this Pokémon has (\d+) or fewer Energy attached(?: to it)?, it has no Retreat Cost\.", "self",
+     lambda m, mt, x: len(mt.energies(x)) <= int(m.group(1))),
+    (r"If this Pokémon has any damage counters on it, it has no Retreat Cost\.", "self", lambda m, mt, x: x.marks > 0),
+    (r"If (?:a Stadium is|there is any Stadium card) in play, this Pokémon has no Retreat Cost\.", "self", lambda m, mt, x: mt.stadium() is not None),
+    (rf"(?:Each of your Pokémon that has|All of your Pokémon that have) any {_TYPE} Energy attached(?: to (?:it|them))? (?:has|have) no Retreat Cost\.", "all", _has),
+    (rf"All of your Pokémon that have {_TYPE} Energy attached have no Retreat Cost\.", "all", _has),
+    (r"Your Pokémon in play have no Retreat Cost\.", "all", lambda m, mt, x: True),
+    (r"Your Basic Pokémon in play have no Retreat Cost\.", "all", lambda m, mt, x: mt.is_basic(x)),
+]]
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
 PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
@@ -338,6 +355,19 @@ class Match:
 
     def hp(self, piece):
         return int(self.raw(piece).get("hp") or 0) + trainers.tool_hp(self, piece)
+
+    def free_retreat(self, piece):
+        """The name of an Ability (FREE_RETREAT) that takes away `piece`'s Retreat Cost now, or None."""
+        mine = self.t.zone(piece.owner, "active") + self.t.zone(piece.owner, "bench")
+        for x in [piece] + [y for y in mine if y is not piece]:
+            for ab in self.raw(x).get("abilities") or []:
+                for pat, whose, test in FREE_RETREAT:
+                    if (m := pat.fullmatch((ab.get("effect") or "").strip())) and (whose != "self" or x is piece) and test(m, self, piece):
+                        return ab.get("name")
+        return None
+
+    def retreat_cost(self, piece):
+        return 0 if self.free_retreat(piece) else int(self.raw(piece).get("retreat") or 0)
 
     def energies(self, piece):
         return [energy_provides(self.raw(e)) for e in piece.attached if self.raw(e).get("category") == "Energy"]
@@ -729,7 +759,7 @@ class Match:
         if not active or not bench:
             return
         a = active[0]
-        cost = int(self.raw(a).get("retreat") or 0)
+        cost = self.retreat_cost(a)
         if len(self.energies(a)) < cost or self.stuck(a):
             return
         if not self.ready_damage(a):      # it can't attack: send out one that can
@@ -748,8 +778,8 @@ class Match:
 
     def do_retreat(self, p, a, ready):
         t = self.t
-        cost = int(self.raw(a).get("retreat") or 0)
-        paid = f" (discarding {self.plural(cost, 'Energy')})" if cost else ""
+        cost, free = self.retreat_cost(a), self.free_retreat(a)
+        paid = f" (discarding {self.plural(cost, 'Energy')})" if cost else f" (free: {free})" if free else ""
         with t.step(f"{t.names[p]} retreats {self.name(a)}{paid} and sends out {self.name(ready)}.", p):
             for e in [x for x in a.attached if self.raw(x).get("category") == "Energy"][:cost]:
                 t.move(e, "discard")
@@ -1168,8 +1198,8 @@ class Match:
             if not self.is_pokemon(x):
                 continue
             for i, ab in enumerate(self.raw(x).get("abilities") or []):
-                if ENTRY_COUNTERS.search(ab.get("effect") or ""):     # played as it is benched
-                    continue
+                if ENTRY_COUNTERS.search(ab.get("effect") or "") or any(pat.fullmatch((ab.get("effect") or "").strip()) for pat, _, _ in FREE_RETREAT):
+                    continue                    # played as it is benched / always on (Retreat shows it)
                 if pl := trainers.ability_plan(self.raw(x), i):         # used once a turn, in play
                     if x in in_play:
                         add(f"ability:{x.uid}:{i}", f"Use {ab.get('name')}", [x],
@@ -1184,12 +1214,12 @@ class Match:
                 f"You already used {self.name(here)} this turn" if self.topdeck_turn.get(p) == t.turn else None, short="Put a card back")
         if active:
             a = active[0]
-            cost = int(self.raw(a).get("retreat") or 0)
+            cost, free = self.retreat_cost(a), self.free_retreat(a)
             for pk in bench:
                 off = ("You already retreated this turn" if retreated else
                        f"{self.name(a)} is {self.stuck(a)}" if self.stuck(a) else
                        f"Retreating needs {self.plural(cost, 'Energy')}" if len(self.energies(a)) < cost else None)
-                paid = f" (discard {self.plural(cost, 'Energy')})" if cost else ""
+                paid = f" (discard {self.plural(cost, 'Energy')})" if cost else f" (free: {free})" if free else ""
                 add(f"retreat:{pk.uid}", f"Retreat {self.name(a)} for {self.name(pk)}{paid}", [a, pk], off, group=f"Retreat{paid}")
             payable = self.payable(a)
             for i, atk in enumerate(self.attacks(a)):

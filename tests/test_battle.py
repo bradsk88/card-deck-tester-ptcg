@@ -1360,3 +1360,33 @@ def test_potion_and_healing_leaves_heal():
     t.move(p, "hand")
     trainers.play(mt, 0, p)
     assert a.marks == 0
+
+
+def test_voltaic_float_and_dark_cloak_take_away_the_retreat_cost():
+    """ptcg#20: Voltaic Float (Zapdos ex sv03.5-145) and the other 'has no Retreat Cost' wordings (67 TCGdex entries)."""
+    vf = {**ab_mon("Zapdos ex", "Voltaic Float", "If this Pokémon has any {L} Energy attached, it has no Retreat Cost."), "retreat": 1}
+    t, mt, a, d = table_with(vf, mon("Big", 300), mine=[FIRE], deck=[mon("Next")])
+    t.move(t.zone(0, "deck")[0], "bench")
+    assert mt.retreat_cost(a) == 1
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("retreat:"))
+    assert o["label"] == "Retreat Zapdos ex for Next (discard 1 Energy)"
+    assert not any(o["id"].startswith("ability:") for o in mt.turn_options(0, False, False))     # always on: no move of its own
+    t2, mt2, a2, d2 = table_with(vf, mon("Big", 300), mine=[energy("Lightning")], deck=[mon("Next")])
+    t2.move(t2.zone(0, "deck")[0], "bench")
+    o = next(o for o in mt2.turn_options(0, False, False) if o["id"].startswith("retreat:"))
+    assert mt2.retreat_cost(a2) == 0 and o["label"] == "Retreat Zapdos ex for Next (free: Voltaic Float)"
+    mt2.do_retreat(0, a2, t2.zone(0, "bench")[0])
+    assert a2.zone == "bench" and len(a2.attached) == 1          # nothing discarded
+
+
+def test_an_ability_on_the_bench_frees_your_other_pokemon():
+    cloak = ab_mon("Darkrai", "Dark Cloak", "Each of your Pokémon that has any Darkness Energy attached to it has no Retreat Cost.")
+    basic = ab_mon("Dodrio", "Rapid Strike", "Your Basic Pokémon in play have no Retreat Cost.")
+    heavy = {**mon("Snorlax", 150), "id": "t-snor", "retreat": 4}
+    t, mt, a, d = table_with(heavy, mon("Big", 300), mine=[energy("Darkness")], deck=[cloak])
+    assert mt.retreat_cost(a) == 4
+    t.move(t.zone(0, "deck")[0], "bench")
+    assert mt.retreat_cost(a) == 0 and mt.free_retreat(a) == "Dark Cloak"
+    t2, mt2, a2, d2 = table_with(heavy, mon("Big", 300), deck=[basic])
+    t2.move(t2.zone(0, "deck")[0], "bench")
+    assert mt2.free_retreat(a2) == "Rapid Strike"
