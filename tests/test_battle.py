@@ -773,3 +773,27 @@ def test_special_conditions_from_attacks_checkup_and_what_they_stop():
     assert d.tags == ["Burned"]
     t.move(d, "bench")                              # leaving the Active Spot: they come off
     assert d.tags == []
+
+
+def test_fly_heads_shields_this_pokemon_tails_does_nothing():
+    """Fly (Squawkabilly sv01-162) and its siblings: one coin; tails, no damage and nothing else; heads, the damage and
+    during the other side's next turn no damage (or effects) from attacks on it."""
+    fly = ("Flip a coin. If tails, this attack does nothing. If heads, during your opponent's next turn, prevent all damage "
+           "from and effects of attacks done to this Pokémon.")
+    seen = set()
+    for seed in range(12):
+        t, mt, a, d = face_off(mon("Squawk", attacks=[("Fly", ["Colorless"], "60", fly)]), mon("Big", 300))
+        assert effect_played(mt.attacks(a)[0])
+        t.rng.seed(seed); mt.strike(0, mt.attacks(a)[0])
+        t.turn += 1
+        seen.add((d.marks, mt.adjusted(80, d, a), mt.shielded(a)))
+    assert seen == {(0, 80, False), (60, 0, True)}
+    t, mt, a, d = face_off(mon("Kak", attacks=[("Hide", ["Colorless"], "", "Prevent all damage done to this Pokémon by attacks "
+                                             "during your opponent's next turn.")]), mon("Big", 300, attacks=[("Sting", ["Colorless"], "10", "Your opponent's Active Pokémon is now Poisoned.")]))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    t.turn += 1
+    mt.strike(1, mt.attacks(d)[0])
+    assert a.marks == 0 and a.tags == ["Poisoned"]       # damage only: the Poison still lands
+    t.turn += 1
+    assert mt.adjusted(80, d, a) == 80                   # one turn only

@@ -48,6 +48,13 @@ SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 GUARD = re.compile(r"During your opponent's next turn, this Pokémon takes (\d+) less damage from attacks \(after applying Weakness and "
                    r"Resistance\)\.")
+# Fly (Squawkabilly sv01-162) and its siblings: no damage (and, with "effects of", no effects) from attacks on this
+# Pokémon during the other side's next turn, some only on heads
+NEXT_TURN = r"(?:[Dd]uring your opponent['’]s next turn)"
+PROTECT = re.compile(rf"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?:{NEXT_TURN}, )?[Pp]revent all (?:(?P<fx>damage from(?: and |—and )"
+                     r"effects of(?: |—)attacks done to this Pokémon|effects of attacks, including damage, done to this Pokémon)|damage done "
+                     rf"to this Pokémon by attacks)(?: {NEXT_TURN.lower()})?\.")
+TAILS_NOTHING = re.compile(r"Flip a coin\. If tails, this attack does nothing\.")
 # Cards from the opponent's hand, picked at random (or "without looking"): discarded (KNOCK_OFF) or shuffled into
 # their deck (PILFER), some only on heads; group 1 the coin, group 2 how many ("a", "1", "2")
 THEIR = r"(?:their|his or her)"
@@ -117,11 +124,11 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
-    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
-    r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
+    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, INFLICT, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
-                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
+                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND,
+                                                            TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -312,10 +319,15 @@ class Match:
             out *= 2
         if damage and any(r.get("type") in types for r in self.raw(defender).get("resistances") or []):
             out = max(0, out - 30)
-        guard = defender.state.get("guard")      # (the turn it lasts for, how much less)
+        guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
         if out and guard and guard[0] == self.t.turn:
-            out = max(0, out - guard[1])
+            out = 0 if guard[1] is None else max(0, out - guard[1])
         return out
+
+    def shielded(self, piece):
+        """Whether the effects of attacks done to `piece` are prevented this turn (PROTECT)."""
+        guard = piece.state.get("guard")
+        return bool(guard and guard[0] == self.t.turn and guard[2])
 
     def knocks_out(self, a, d):
         """Whether `a` can Knock Out `d` now, even with every coin tails."""
@@ -652,6 +664,8 @@ class Match:
             sign = -1 if onto is a else 1
             for c in filter(None, m.group(3, 4, 5)):
                 worth += sign * {"Poisoned": 10, "Burned": 15, "Asleep": 15, "Paralyzed": 25, "Confused": 10}[c] * (0.5 if m.group("flip") else 1)
+        if m := PROTECT.search(text):
+            worth += 25 * (0.5 if m.group("flip") else 1)
         if LOCK.search(text):
             worth -= 20
         if m := DISCARD.search(text):
@@ -682,14 +696,18 @@ class Match:
                 hand = t.zone(o, "hand")
                 with t.step(f"(seeing {t.names[o]}'s hand: {', '.join(self.name(x) for x in hand) or 'no cards'})"):     # one line: "uses X (seeing ...) for 60 damage."
                     pass
-            dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
+            coin = []                                   # the coin of "Flip a coin. If tails, this attack does nothing."
+            dmg = self.adjusted(self.damage(a, d, atk, n, lambda: coin.append(t.flip(atk.get("name", ""))) or coin[-1]), a, d)
+            heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
             note = "" if effect_played(atk) else " (only its damage: this app can't play the rest of this attack yet)"
             with t.step(f"for {dmg} damage{note}."):
                 if dmg:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
+            if heads is False:                          # tails: nor its effects or costs
+                return False
             self.after_effects(a, atk)
-            if self.effects(a, d, atk):
+            if self.effects(a, d, atk, heads):
                 return True
         if d.marks >= self.hp(d) and self.knock_out(p, d):
             return True
@@ -697,10 +715,12 @@ class Match:
             return self.knock_out(o, a)
         return False
 
-    def effects(self, a, d, atk):
-        """What the attack does besides its damage and the attacker's own costs (after_effects). -> True if the game
-        ended (a Benched Pokémon Knocked Out for the last Prize card)."""
+    def effects(self, a, d, atk, heads=None):
+        """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
+        already flipped for "If tails, this attack does nothing", which a later "If heads," with no coin of its own
+        reads. -> True if the game ended (a Benched Pokémon Knocked Out for the last Prize card)."""
         t, text = self.t, atk.get("effect") or ""
+        won = lambda m: heads if heads is not None and not m.group(0).startswith("Flip") else t.flip(atk.get("name", ""))
         if m := SELF_DAMAGE.search(text):
             with t.step(f"{self.name(a)} does {m.group(1)} damage to itself.", a.owner):
                 t.mark(a, a.marks + int(m.group(1)))
@@ -709,14 +729,19 @@ class Match:
                 t.mark(a, max(0, a.marks - int(m.group(1))))
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
-            if onto.zone != "active" or (m.group("flip") and not t.flip(atk.get("name", ""))):
+            if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)):
                 continue
             cs = [c for c in m.group(3, 4, 5) if c]
             with t.step(f"{self.name(onto)} is now {' and '.join(cs)}.", a.owner):
                 self.inflict(onto, cs)
         if m := GUARD.search(text):
-            a.state["guard"] = (t.turn + 1, int(m.group(1)))
-        if (m := STRIKE_DOWN.search(text)) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
+            a.state["guard"] = (t.turn + 1, int(m.group(1)), False)
+        if (m := PROTECT.search(text)) and (not m.group("flip") or won(m)):
+            a.state["guard"] = (t.turn + 1, None, bool(m.group("fx")))
+            with t.step(f"During {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
+                        f"{self.name(a)}.", a.owner):
+                pass
+        if (m := STRIKE_DOWN.search(text)) and not self.shielded(d) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
             with t.step(f"{self.name(d)} has {d.marks // 10} damage counters, so it is Knocked Out.", a.owner):
                 t.mark(d, self.hp(d))
         if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
