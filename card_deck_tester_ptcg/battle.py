@@ -157,10 +157,23 @@ def missing(cost, energies):
     return len(cost)
 
 
+# How far from perfect the AI plays: each move it weighs is scored up to this share higher or lower at random (from
+# the table's seeded random numbers, so a game replays the same), and this is also the chance it misses a threat
+FUZZ = 0.15
+
+
 class Match:
     def __init__(self, table, raws):
         self.t, self.raws = table, raws
         self.supporter_turn = None
+        self.fuzz = FUZZ
+
+    def fuzzed(self, score):
+        return score * (1 + self.t.rng.uniform(-self.fuzz, self.fuzz)) if self.fuzz else score
+
+    def slips(self):
+        """Whether the AI misses something this time (see FUZZ)."""
+        return bool(self.fuzz) and self.t.rng.random() < self.fuzz
 
     # --- Card facts ---------------------------------------------------------------------
 
@@ -482,15 +495,25 @@ class Match:
     def retreat(self, p):
         t = self.t
         active, bench = t.zone(p, "active"), t.zone(p, "bench")
-        if not active or not bench or self.ready_damage(active[0]):
+        if not active or not bench:
             return
-        cost = int(self.raw(active[0]).get("retreat") or 0)
-        if len(self.energies(active[0])) < cost:
+        a = active[0]
+        cost = int(self.raw(a).get("retreat") or 0)
+        if len(self.energies(a)) < cost:
             return
-        ready = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
-        if not self.ready_damage(ready):
+        if not self.ready_damage(a):      # it can't attack: send out one that can
+            ready = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
+            if self.ready_damage(ready):
+                self.do_retreat(p, a, ready)
             return
-        self.do_retreat(p, active[0], ready)
+        # it can attack, but the other side's Active Knocks it Out next turn and it can't do that first: send out one
+        # that survives that and can attack (the more Prize cards it would give up, the more it's worth saving)
+        o = t.zone(1 - p, "active")
+        if not o or self.knocks_out(a, o[0]) or not self.knocks_out(o[0], a) or self.slips():
+            return
+        safe = [x for x in bench if self.ready_damage(x) and not self.knocks_out(o[0], x)]
+        if safe and (prize_value(self.raw(a)) > 1 or cost <= 1):
+            self.do_retreat(p, a, max(safe, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks)))
 
     def do_retreat(self, p, a, ready):
         t = self.t
@@ -508,17 +531,45 @@ class Match:
         if not t.zone(p, "active") or not t.zone(o, "active"):
             return False
         a, d = t.zone(p, "active")[0], t.zone(o, "active")[0]
-        n = len(self.energies(a))
-        left = self.hp(d) - d.marks
-        choices = []
-        for atk in self.payable(a):
-            low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d)
-            avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d)
-            choices.append(((low >= left, avg), atk))
-        choices = [c for c in choices if c[0][1] > 0]
+        # any attack that does damage or is worth something beats passing, however much its costs take off
+        choices = [(self.fuzzed(w), atk) for atk in self.payable(a) if (w := self.attack_worth(a, d, atk)) > 0 or self.ready_damage_of(a, atk)]
         if not choices:
             return False
         return self.strike(p, max(choices, key=lambda c: c[0])[1])
+
+    def ready_damage_of(self, a, atk):
+        return not self.does_nothing(a, atk) and expected_damage(atk, len(self.energies(a))) > 0
+
+    def attack_worth(self, a, d, atk):
+        """What `a` using `atk` on `d` is worth to the AI, in about points of damage: its damage, a Knock Out (even
+        with every coin tails) by the Prize cards it takes, and what its effects do for or cost it."""
+        t, text, p = self.t, atk.get("effect") or "", a.owner
+        n = len(self.energies(a))
+        low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d)
+        avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d)
+        left = self.hp(d) - d.marks     # damage past what it has left is worth nothing
+        worth = min(avg, left) + (100 * prize_value(self.raw(d)) if low >= left else 0)
+        if m := BENCH_SEARCH.search(text):
+            room = 5 - len(t.zone(p, "bench"))
+            found = sum(1 for x in t.zone(p, "deck") if self.is_basic(x))
+            worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
+        hand = len(t.zone(d.owner, "hand"))
+        if (m := KNOCK_OFF.search(text)) and hand:
+            worth += 15 * (0.5 if m.group(1) else 1)
+        if (m := PILFER.search(text)) and hand:
+            worth += 10 * (0.5 if m.group(1) else 1)
+        if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
+            worth += 12 * (hand - int(m.group(1) or m.group(2)))
+        if m := HEAL_SELF.search(text):
+            worth += min(a.marks, int(m.group(1))) * 0.6
+        if m := SELF_DAMAGE.search(text):
+            hurt = int(m.group(1))
+            worth -= 100 * prize_value(self.raw(a)) if a.marks + hurt >= self.hp(a) else hurt * 0.7
+        if LOCK.search(text):
+            worth -= 20
+        if m := DISCARD.search(text):
+            worth -= 15 * (len(self.energies(a)) if m.group(1) == "all" else trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1)))
+        return worth
 
     def strike(self, p, atk):
         """The Active Pokémon uses `atk` on the opponent's: damage, effects, a Knock Out, Prize cards, the next

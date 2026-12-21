@@ -1,6 +1,7 @@
 """Test battles with hand-built TCGdex card JSON."""
 
 import itertools
+import re
 
 from card_deck_tester.battle import Table
 from card_deck_tester.model import Card
@@ -439,6 +440,77 @@ def test_damage_counting_their_hand():
     t, mt, a, d = hand_table("Your opponent reveals their hand.", [item, EMBER], "10")
     mt.strike(0, mt.attacks(a)[0])
     assert "Att uses Go (seeing B's hand: Ball, Embling) for 10 damage." in logs(t)
+
+
+def ai_table(att, opp, bench=(), deck=(), energy_on_bench=0, seed=1):
+    """A's Active `att` (one Colorless Energy, plus Energy on each benched one if asked) against B's Active `opp`
+    (also one Energy on it), A's Bench and deck as given; turn 3, B holding 3 cards."""
+    raws = {r["id"]: r for r in [att, opp, COLORLESS, EMBER, *bench, *deck]}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(att), card(COLORLESS)] + [card(r) for r in bench] + [card(COLORLESS)] * (len(bench) * energy_on_bench)
+                      + [card(r) for r in deck], [card(opp), card(COLORLESS)] + [card(EMBER)] * 3], ["A", "B"], seed)
+    a, e, *rest = t.zone(0, "deck")
+    t.move(a, "active"); t.attach(e, a)
+    for b in rest[:len(bench)]:
+        t.move(b, "bench")
+        for x in [x for x in t.zone(0, "deck") if x.card.id == "Colorless Energy"][:energy_on_bench]:
+            t.attach(x, b)
+    d, de, *hand = t.zone(1, "deck")
+    t.move(d, "active"); t.attach(de, d)
+    for x in hand:
+        t.move(x, "hand")
+    t.turn = 3
+    mt = Match(t, raws)
+    mt.fuzz = 0
+    return t, mt
+
+
+def used(t):
+    return [re.match(r"(.+?)(?: \(| for \d|,|$)", l.split(" uses ")[1]).group(1) for l in logs(t) if " uses " in l]
+
+
+def test_ai_benches_with_call_for_family_on_an_empty_bench():
+    att = mon("Morpeko", 70, attacks=[("Call for Family", ["Colorless"], "", "Search your deck for up to 2 Basic Pokémon and put them "
+                                       "onto your Bench. Then, shuffle your deck."), ("Slap", ["Colorless"], "10", None)])
+    t, mt = ai_table(att, mon("Big", 300), deck=[EMBER] * 3)
+    mt.attack(0)
+    assert used(t) == ["Call for Family"] and len(t.zone(0, "bench")) == 2
+    t, mt = ai_table(att, mon("Big", 300), deck=[])       # nothing to find: it slaps
+    mt.attack(0)
+    assert used(t) == ["Slap"]
+
+
+def test_ai_takes_the_knock_out_over_more_damage():
+    att = mon("Att", 100, attacks=[("Poke", ["Colorless"], "30", None), ("Smash", ["Colorless"], "60", "This Pokémon also does 30 damage to itself.")])
+    t, mt = ai_table(att, mon("Small", 30))
+    mt.attack(0)
+    assert used(t) == ["Poke"]                            # both Knock Out: the one that doesn't hurt itself
+
+
+def test_ai_retreats_from_a_knock_out_to_one_that_survives():
+    weak = mon("Weak", 60, attacks=[("Peck", ["Colorless"], "10", None)])
+    tank = mon("Tank", 300, attacks=[("Thump", ["Colorless"], "20", None)])
+    brute = mon("Brute", 300, attacks=[("Crush", ["Colorless"], "100", None)])
+    t, mt = ai_table(weak, brute, bench=[tank], energy_on_bench=1)
+    mt.retreat(0)
+    assert t.zone(0, "active")[0].card.name == "Tank"
+    t, mt = ai_table(weak, mon("Soft", 300, attacks=[("Pat", ["Colorless"], "10", None)]), bench=[tank], energy_on_bench=1)
+    mt.retreat(0)
+    assert t.zone(0, "active")[0].card.name == "Weak"     # no threat: it stays
+
+
+def test_ai_fuzz_sometimes_picks_the_close_second_best():
+    att = mon("Att", 100, attacks=[("A", ["Colorless"], "30", None), ("B", ["Colorless"], "32", None)])
+    picks = set()
+    for seed in range(30):
+        t, mt = ai_table(att, mon("Big", 300), seed=seed)
+        mt.fuzz = 0.15
+        mt.attack(0)
+        picks.update(used(t))
+    assert picks == {"A", "B"}
+    t, mt = ai_table(att, mon("Big", 300))
+    mt.attack(0)
+    assert used(t) == ["B"]                               # without fuzz, always the best
 
 
 def test_damage_to_itself_can_knock_out_the_attacker():
