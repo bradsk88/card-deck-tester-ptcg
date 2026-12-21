@@ -1,12 +1,13 @@
-import pytest
-import pytest
 """Test battles with hand-built TCGdex card JSON."""
 
 import itertools
 import re
 
+import pytest
+
 from card_deck_tester.battle import Table
 from card_deck_tester.model import Card
+from card_deck_tester_ptcg import trainers
 from card_deck_tester_ptcg.battle import ZONES, Match, attack_damage, effect_played, prize_value
 
 
@@ -707,6 +708,12 @@ def test_a_search_that_finds_nothing_shows_a_person_the_deck_and_an_ok():
     t, mt, a, d = table_with(lead, mon("Big", 300), deck=[NEST, FIRE])   # the AI: no question
     mt.strike(0, mt.attacks(a)[0])
     assert t.zone(0, "hand") == []
+    t2, mt2, *_ = table_with(lead, mon("Big", 300), deck=[NEST, FIRE, FIRE])   # Nest Ball with no Basic in the deck
+    ball = next(x for x in t2.zone(0, "deck") if mt2.name(x) == "Nest Ball")
+    t2.move(ball, "hand")
+    assert trainers.worth(mt2, 0, ball) is None   # the AI won't play it for nothing
+    t2.humans = {0}
+    assert trainers.worth(mt2, 0, ball) == 0.0    # a person may, and sees "No Basic Pokémon in your deck"
 
 
 def test_darkfall_does_more_with_enough_energy_of_its_type_in_play():

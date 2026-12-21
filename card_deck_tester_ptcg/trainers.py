@@ -204,6 +204,8 @@ def bench_worth(mt, p, m, card):
     if found is None:
         return None
     k = min(search_count(m), room, len(found))
+    if not k and room > 0 and p in mt.t.humans:   # a person may search a deck that holds none: they learn it then
+        return 0.0
     return 1.5 * k if k else None
 
 
@@ -228,7 +230,7 @@ def hand_worth(mt, p, m, card):
         return None
     found = [x for x in mt.t.zone(p, "deck") if test(x)]
     if not found:
-        return None
+        return 0.0 if p in mt.t.humans else None   # a person may search a deck that holds none: they learn it then
     return sum(need(mt, p, x) for x in pick(mt, p, found, search_count(m))) / 3
 
 
