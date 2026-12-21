@@ -169,11 +169,18 @@ CANT_PLAY = "This app can't play this card yet"
 REPORT = "https://github.com/bradsk88/card-deck-tester-ptcg/issues/new"
 
 
-def report_url(raw, what, text):
-    """A new issue on this plugin, filled in with the card and the text battles can't play yet."""
+def report_url(raw, what, text, chosen=None):
+    """A new issue on this plugin, filled in with the card and the text battles can't play yet; with `chosen` (what a
+    played card still chooses for the person), asking for that choice to be theirs."""
     name = f"{raw.get('name')} ({raw.get('id')})"
-    body = f"Card: {name}\nWhat: {what}\nText battles can't play yet:\n> {text or '(no text)'}\n"
-    return f"{REPORT}?{urlencode({'title': f'Battles: play {what} ({name})', 'body': body}, quote_via=quote)}"
+    full = name if what == raw.get("name") else f"{what} ({name})"     # a Trainer's move is the card itself
+    if chosen:
+        body = f"Card: {name}\nWhat: {what}\n{chosen}, instead of being asked:\n> {text or '(no text)'}\n"
+        title = f"Battles: let me choose in {full}"
+    else:
+        body = f"Card: {name}\nWhat: {what}\nText battles can't play yet:\n> {text or '(no text)'}\n"
+        title = f"Battles: play {full}"
+    return f"{REPORT}?{urlencode({'title': title, 'body': body}, quote_via=quote)}"
 
 
 def effect_played(attack):
@@ -1020,8 +1027,8 @@ class Match:
                        "You already played a Supporter this turn" if supporter and self.supporter_turn == t.turn else
                        "Can't be played now" if trainers.worth(self, p, x) is None else None)
                 note = trainers.auto_note(raw)
-                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **({"note": note} if note else {}),
-                    **unsupported(not trainers.plan(raw), raw))
+                gap = {"report": report_url(raw, raw.get("name"), raw.get("effect"), chosen=note)} if note else unsupported(not trainers.plan(raw), raw)
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **({"note": note} if note else {}), **gap)
             elif raw.get("trainerType") == "Stadium":
                 here, known = self.stadium(), trainers.stadium_kind(raw)
                 off = (CANT_PLAY if not known else

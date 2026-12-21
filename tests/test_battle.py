@@ -913,4 +913,9 @@ def test_a_trainers_note_names_only_the_choices_still_made_for_you():
     assert trainers.auto_note(switch) == "The Benched Pokémon that comes in is chosen for you"
     t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[NEST])
     t.move(t.zone(0, "deck")[0], "hand")
-    assert "note" not in next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))
+    assert "note" not in o and "report" not in o
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[BOSS])
+    t.move(t.zone(0, "deck")[0], "hand")
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))
+    assert o["note"].endswith("chosen for you") and "let%20me%20choose%20in%20Boss" in o["report"]   # a gap: report it
