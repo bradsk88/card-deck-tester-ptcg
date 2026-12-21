@@ -122,6 +122,8 @@ def test_items_and_one_supporter_a_turn():
     t = game([EMBER] * 14 + [NEST] * 6 + [RESEARCH] * 6 + [FIRE] * 14, [EMBER] * 20 + [FIRE] * 20, seed=2)
     played = [(s["turn"], s["log"]) for s in t.steps if " plays " in s["log"]]
     assert any("Nest Ball" in l for _, l in played) and any("Professor's Research" in l for _, l in played)
+    # each Trainer played is shown to the other side (the page puts it large in the middle)
+    assert all(any(o["op"] == "reveal" for o in s["ops"]) for s in t.steps if " plays " in s["log"])
     supporters = [n for n, l in played if "Research" in l]
     assert len(supporters) == len(set(supporters)) and 1 not in supporters
     for p in (0, 1):                                    # still every card somewhere

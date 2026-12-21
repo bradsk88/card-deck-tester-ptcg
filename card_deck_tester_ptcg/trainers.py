@@ -389,6 +389,7 @@ def play(mt, p, card):
     with t.step(f"{t.names[p]} plays {mt.name(card)}.", p):
         t.move(card, "discard")
         t.played(card)
+        t.reveal(card)
     for (_, _, do, _), m in plan(mt.raw(card)):
         do(mt, p, m, card)
 
