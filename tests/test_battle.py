@@ -420,6 +420,61 @@ def test_energy_from_the_discard_pile_onto_your_pokemon():
     assert not effect_played(mt.attacks(a)[0])
 
 
+def snipe_table(text, marks=(0, 30)):
+    """face_off against Big (300 HP) with two Benched Sprig (60 HP) carrying `marks` damage; the attack is `text`."""
+    att = mon("Sneasel", attacks=[("Strike the Sleeper", ["Colorless"], "", text)])
+    big = mon("Big", 300)
+    raws = {r["id"]: r for r in (att, FIRE, big, SPROUT, EMBER)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(att), card(FIRE)] + [card(EMBER)] * 3, [card(big), card(SPROUT), card(SPROUT)]], ["A", "B"], 1)
+    a, e, *_ = t.zone(0, "deck")
+    d, s1, s2, *_ = t.zone(1, "deck")
+    t.move(a, "active"); t.attach(e, a); t.move(d, "active"); t.move(s1, "bench"); t.move(s2, "bench")
+    t.mark(s1, marks[0]); t.mark(s2, marks[1])
+    t.draw(0, 3, src="deck", dst="prizes")
+    t.turn = 3
+    return t, Match(t, raws), a, d, s1, s2
+
+
+def test_damage_to_the_other_sides_bench():
+    sleeper = ("This attack does 20 damage to 1 of your opponent's Benched Pokémon for each damage counter on that Pokémon. "
+               "(Don't apply Weakness and Resistance for Benched Pokémon.)")
+    t, mt, a, d, s1, s2 = snipe_table(sleeper)
+    assert effect_played(mt.attacks(a)[0])
+    assert not mt.strike(0, mt.attacks(a)[0])
+    assert s2.zone == "discard" and s1.marks == 0 and d.zone == "active" and len(t.zone(0, "hand")) == 1     # 3 counters: 60, a Knock Out
+    assert not any("sends out" in l for l in logs(t))                                                         # the Active stays
+    t, mt, a, d, s1, s2 = snipe_table("This attack also does 20 damage to 1 of your opponent's Benched Pokémon. "
+                                      "(Don't apply Weakness and Resistance for Benched Pokémon.)")
+    mt.strike(0, mt.attacks(a)[0])
+    assert (s1.marks, s2.marks) == (0, 50)                                                                   # the one it comes closest to Knocking Out
+    t, mt, a, d, s1, s2 = snipe_table("Does 10 damage to each of your opponent's Benched Pokémon. (Don't apply Weakness and "
+                                      "Resistance for Benched Pokémon.)")
+    mt.strike(0, mt.attacks(a)[0])
+    assert (s1.marks, s2.marks) == (10, 40)
+    t, mt, a, d, s1, s2 = snipe_table("This attack does 10 damage to each of your opponent's Benched Pokémon that has any damage counters on it.")
+    mt.strike(0, mt.attacks(a)[0])
+    assert (s1.marks, s2.marks) == (0, 40)
+    t, mt, a, d, s1, s2 = snipe_table("Put 2 damage counters on 2 of your opponent's Benched Pokémon.")
+    mt.strike(0, mt.attacks(a)[0])
+    assert (s1.marks, s2.marks) == (20, 50)
+    t, mt, a, d, s1, s2 = snipe_table("Flip a coin. If heads, this attack does 20 damage to each of your opponent's Benched Pokémon.")
+    assert not effect_played(mt.attacks(a)[0])
+    # the last Prize card from the Bench wins
+    t, mt, a, d, s1, s2 = snipe_table(sleeper)
+    t.draw(0, 2, src="prizes", dst="discard")
+    assert mt.strike(0, mt.attacks(a)[0]) and t.winner == 0
+
+
+def test_ai_knocks_out_a_damaged_benched_pokemon_with_strike_the_sleeper():
+    att = mon("Sneasel", 70, attacks=[("Strike the Sleeper", ["Colorless"], "", "This attack does 20 damage to 1 of your opponent's "
+                                       "Benched Pokémon for each damage counter on that Pokémon."), ("Slap", ["Colorless"], "20", None)])
+    t, mt, a, d, s1, s2 = snipe_table("")
+    mt.raws["Sneasel"] = att
+    mt.attack(0)
+    assert used(t) == ["Strike the Sleeper"] and s2.zone == "discard"
+
+
 def hand_table(text, hand, damage=""):
     """face_off against a defender holding `hand` (raw cards), the attacker's one attack being `text`."""
     att = mon("Att", attacks=[("Go", ["Colorless"], damage, text)])

@@ -78,6 +78,12 @@ DISCARD_ATTACH = re.compile(r"(?:^|(?<=\. ))Attach (a|an|up to (\d+)|(\d+)) ((?:
                             r"Fighting|Darkness|Metal|Fairy|Dragon|Colorless) )?Energy) cards? from your discard pile to (this Pokémon|1 of your "
                             r"Benched Pokémon|1 of your Pokémon|your Benched Pokémon in any way you like|your Pokémon in any way you like|each of "
                             r"your Benched Pokémon)\.")
+# Damage to the other side's Bench (~420 attacks in TCGdex): group 1 how much, 2 to how many (or each), 3 only those already
+# damaged, 4 that much for each damage counter on it (Strike the Sleeper); BENCH_COUNTERS: group 1 counters, 2 how many
+SNIPE = re.compile(r"(?:^|(?<=\. ))(?:This attack (?:also )?does|Does) (\d+) damage to (1|2|3|each) of your opponent's Benched Pokémon"
+                   r"( that has any damage counters on it)?( for each damage counter on that Pokémon)?\."
+                   r"(?: (?:<em>)?\(Don't apply Weakness and Resistance for Benched Pokémon\.\)(?:</em>)?)?")
+BENCH_COUNTERS = re.compile(r"(?:^|(?<=\. ))Put (\d+) damage counters? on (1|2|3|each) of your opponent's Benched Pokémon\.")
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
 PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
@@ -88,7 +94,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
 
@@ -561,6 +567,8 @@ class Match:
             worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
         if m := DISCARD_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m))
+        for x, dmg in self.snipe_plan(a, text):
+            worth += min(dmg, self.hp(x) - x.marks) + (100 * prize_value(self.raw(x)) if x.marks + dmg >= self.hp(x) else 0)
         hand = len(t.zone(d.owner, "hand"))
         if (m := KNOCK_OFF.search(text)) and hand:
             worth += 15 * (0.5 if m.group(1) else 1)
@@ -606,7 +614,8 @@ class Match:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
             self.after_effects(a, atk)
-            self.effects(a, d, atk)
+            if self.effects(a, d, atk):
+                return True
         if d.marks >= self.hp(d) and self.knock_out(p, d):
             return True
         if a.zone == "active" and a.marks >= self.hp(a):     # e.g. the damage it does to itself
@@ -614,7 +623,8 @@ class Match:
         return False
 
     def effects(self, a, d, atk):
-        """What the attack does besides its damage and the attacker's own costs (after_effects)."""
+        """What the attack does besides its damage and the attacker's own costs (after_effects). -> True if the game
+        ended (a Benched Pokémon Knocked Out for the last Prize card)."""
         t, text = self.t, atk.get("effect") or ""
         if m := SELF_DAMAGE.search(text):
             with t.step(f"{self.name(a)} does {m.group(1)} damage to itself.", a.owner):
@@ -634,6 +644,14 @@ class Match:
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:
                     t.attach(e, pk)
+        if plan := self.snipe_plan(a, text):
+            for x, dmg in plan:
+                with t.step(f"{self.name(a)} does {dmg} damage to {self.name(x)} on the Bench.", a.owner):
+                    t.hit(a, x)
+                    t.mark(x, x.marks + dmg)
+            for x, _ in plan:
+                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(a.owner, x):
+                    return True
         for pattern, where in ((KNOCK_OFF, "discard"), (PILFER, "deck")):
             if (m := pattern.search(text)) and t.zone(d.owner, "hand") and (not m.group(1) or t.flip(atk.get("name", ""))):
                 hand = t.zone(d.owner, "hand")
@@ -641,6 +659,23 @@ class Match:
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
+
+    def snipe_plan(self, a, text):
+        """[(the other side's Benched Pokémon, damage to it)] for SNIPE / BENCH_COUNTERS in `text`: all of them for
+        \"each\", else those it Knocks Out (most Prize cards first), then those it does most damage to."""
+        if m := SNIPE.search(text):
+            per, many, hurt_only, by_counter = int(m.group(1)), m.group(2), m.group(3), m.group(4)
+            dmg = lambda x: per * (x.marks // 10) if by_counter else per
+        elif m := BENCH_COUNTERS.search(text):
+            many, hurt_only, dmg = m.group(2), None, lambda x, n=10 * int(m.group(1)): n
+        else:
+            return []
+        bench = [x for x in self.t.zone(1 - a.owner, "bench") if not hurt_only or x.marks]
+        if many != "each":
+            left = lambda x: self.hp(x) - x.marks
+            bench = sorted(bench, key=lambda x: (dmg(x) >= left(x), prize_value(self.raw(x)) if dmg(x) >= left(x) else 0,
+                                                 min(dmg(x), left(x)), -left(x)), reverse=True)[:int(many)]     # ties: the nearest a Knock Out
+        return [(x, dmg(x)) for x in bench if dmg(x)]
 
     def discard_attach_plan(self, a, m):
         """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m`, `a` attacking: each
@@ -691,6 +726,7 @@ class Match:
         t = self.t
         o = 1 - p
         prizes = prize_value(self.raw(d))
+        was_active = d.zone == "active"
         with t.step(f"{self.name(d)} is Knocked Out.", o):
             t.move(d, "discard", spill=True)
         with t.step(f"{t.names[p]} takes {self.plural(prizes, 'Prize card')}.", p):
@@ -698,6 +734,8 @@ class Match:
         if not t.zone(p, "prizes"):
             t.end(p, f"{t.names[p]} took all their Prize cards and wins.")
             return True
+        if not was_active:     # a Benched one: the Active stays
+            return False
         bench = t.zone(o, "bench")
         if not bench:
             t.end(p, f"{t.names[o]} has no Pokémon left in play, so {t.names[p]} wins.")
