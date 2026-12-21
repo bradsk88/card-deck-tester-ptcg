@@ -771,6 +771,29 @@ def test_a_person_picks_which_benched_pokemon_energy_assist_attaches_to():
     assert on(pud) == ["Water Energy"] and on(ember) == []          # the one picked, with the Energy that helps it
 
 
+def test_a_stronger_poison_puts_more_counters_on_at_checkup():
+    """Tormenting Poison (Ariados me06-059, ptcg#10) and its sibling wordings: N damage counters at each Checkup instead
+    of 1, until a plain Poison replaces it; one that hangs on a condition (evolved from Skrelp) is not played."""
+    sting = lambda text: mon("Ari", attacks=[("Sting", ["Colorless"], "", text)])
+    t, mt, a, d = face_off(sting("Your opponent's Active Pokémon is now Poisoned. During Pokémon Checkup, place 4 damage counters on that "
+                                 "Pokémon instead of 1."), mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.tags == ["Poisoned"] and "4 damage counters at each Checkup" in " ".join(logs(t))
+    assert not mt.checkup(0) and d.marks == 40 and logs(t)[-1] == "Big is Poisoned: 40 damage."
+    mt.inflict(d, ["Confused"])                     # another condition keeps it
+    mt.checkup(0); assert d.marks == 80
+    mt.inflict(d, ["Poisoned"])                     # a plain Poison replaces it
+    mt.checkup(0); assert d.marks == 90
+    t, mt, a, d = face_off(sting("The Defending Pokémon is now Poisoned. It now takes 60 Poison damage instead of 10 after each "
+                                 "player's turn (even if it was already Poisoned)."), mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0]); mt.checkup(0)
+    assert d.marks == 60
+    assert not effect_played({"effect": "Your opponent's Active Pokémon is now Poisoned. If this Pokémon evolved from Skrelp during this "
+                                        "turn, put 8 damage counters on that Pokémon instead of 1 during Pokémon Checkup."})
+
+
 def test_special_conditions_from_attacks_checkup_and_what_they_stop():
     """Poison Sting (Spinarak me06-058) and its siblings: inflicted, the checkup between turns, no attacking or
     retreating while Asleep or Paralyzed, Confused hurting itself on tails, all gone when it leaves the Active Spot."""

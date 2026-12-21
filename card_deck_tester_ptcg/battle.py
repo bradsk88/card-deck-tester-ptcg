@@ -109,6 +109,21 @@ _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # is now ...", "This Pokémon is now Asleep.", after a heads or not, one to three of them
 INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>[Tt]he Defending Pokémon|[Yy]our opponent['’]s Active "
                      rf"Pokémon|[Tt]his Pokémon) is now {_COND}(?:(?:,| and)(?: is now)? {_COND})?(?:,? and(?: is now)? {_COND})?\.")
+# A stronger Poison, after the sentence that inflicts it (Tormenting Poison, Ariados me06-059; Poison Fang, Toxic, Triple Poison):
+# N damage counters at each Pokémon Checkup instead of 1; groups 1, 2, 4 the counters, 3 the damage (N0)
+STRONG_POISON = re.compile(r"(?:During Pokémon Checkup, (?:put|place) (\d+) damage counters on (?:that|the Defending) Pokémon instead of 1|"
+                           r"Put (\d+) damage counters instead of 1 on (?:that|the Defending) Pokémon (?:between turns|during Pokémon Checkup)|"
+                           r"It now takes (\d+) Poison damage instead of 10 after each player['’]s turn \(even if it was already Poisoned\)|"
+                           r"Your opponent now puts (\d+) damage counters instead of 1 after each player['’]s turn \(even if it was already "
+                           r"Poisoned\))\.")
+
+
+def poison_counters(text):
+    """The damage counters a Poison the text inflicts puts on at each Checkup (1 unless STRONG_POISON says more)."""
+    m = STRONG_POISON.search(text)
+    return 1 if not m else int(m.group(1) or m.group(2) or m.group(4) or int(m.group(3)) // 10)
+
+
 ONE_KIND = (r"(?:Evolution|Basic|Stage [12]) Pokémon|Asleep|Burned|Confused|Paralyzed|Poisoned|Pokémon(?: (?:ex|<em>ex</em>|\{ex\}|V|VMAX)|-EX|-GX)|"
             r"(?:\{[GRWLPFDMNC]\}|Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless)(?: or (?:Grass|Fire|Water|"
             r"Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless))? Pokémon")
@@ -132,7 +147,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, INFLICT, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
@@ -713,7 +728,8 @@ class Match:
             onto = a if m.group("who").lower().startswith("this") else d
             sign = -1 if onto is a else 1
             for c in filter(None, m.group(3, 4, 5)):
-                worth += sign * {"Poisoned": 10, "Burned": 15, "Asleep": 15, "Paralyzed": 25, "Confused": 10}[c] * (0.5 if m.group("flip") else 1)
+                worth += (sign * {"Poisoned": 10 * poison_counters(text), "Burned": 15, "Asleep": 15, "Paralyzed": 25, "Confused": 10}[c]
+                          * (0.5 if m.group("flip") else 1))
         if m := PROTECT.search(text):
             worth += 25 * (0.5 if m.group("flip") else 1)
         if LOCK.search(text):
@@ -782,8 +798,9 @@ class Match:
             if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)):
                 continue
             cs = [c for c in m.group(3, 4, 5) if c]
-            with t.step(f"{self.name(onto)} is now {' and '.join(cs)}.", a.owner):
-                self.inflict(onto, cs)
+            n = poison_counters(text) if "Poisoned" in cs else 1
+            with t.step(f"{self.name(onto)} is now {' and '.join(cs)}{f' ({n} damage counters at each Checkup)' if n > 1 else ''}.", a.owner):
+                self.inflict(onto, cs, n)
         if m := GUARD.search(text):
             a.state["guard"] = (t.turn + 1, int(m.group(1)), False)
         if (m := PROTECT.search(text)) and (not m.group("flip") or won(m)):
@@ -892,7 +909,10 @@ class Match:
         """The Special Condition that stops `piece` attacking and retreating (Asleep, Paralyzed), or None."""
         return next((c for c in ("Asleep", "Paralyzed") if c in piece.tags), None)
 
-    def inflict(self, piece, conds):
+    def inflict(self, piece, conds, poison=1):
+        """`poison`: the damage counters a new Poison puts on at each Checkup (it replaces a stronger one)."""
+        if "Poisoned" in conds:
+            piece.state["poison"] = poison
         keep = [c for c in piece.tags if c not in conds and not (c in TURNED and any(n in TURNED for n in conds))]
         if "Paralyzed" in conds:
             piece.state["paralyzed"] = self.t.turn
@@ -909,8 +929,9 @@ class Match:
             for x in [y for y in t.zone(side, "active") if y.tags]:
                 name = self.name(x)
                 if "Poisoned" in x.tags:
-                    with t.step(f"{name} is Poisoned: 10 damage.", side):
-                        t.mark(x, x.marks + 10)
+                    hurt = 10 * x.state.get("poison", 1)
+                    with t.step(f"{name} is Poisoned: {hurt} damage.", side):
+                        t.mark(x, x.marks + hurt)
                 if "Burned" in x.tags:
                     with t.step(f"{name} is Burned: 20 damage.", side):
                         t.mark(x, x.marks + 20)
