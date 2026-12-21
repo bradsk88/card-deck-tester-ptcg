@@ -1140,13 +1140,13 @@ class Match:
                        trainers.why_not(self, p, x))
                 note = trainers.auto_note(raw)
                 gap = {"report": report_url(raw, raw.get("name"), raw.get("effect"), chosen=note)} if note else unsupported(not trainers.plan(raw), raw)
-                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **({"note": note} if note else {}), **gap)
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", preview=True, **({"note": note} if note else {}), **gap)
             elif raw.get("trainerType") == "Stadium":
                 here, known = self.stadium(), trainers.stadium_kind(raw)
                 off = (CANT_PLAY if not known else
                        "You already played a Stadium this turn" if self.stadium_turn.get(p) == t.turn else
                        f"{self.name(x)} is already in play" if here and self.name(here) == self.name(x) else None)
-                add(f"stadium:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **unsupported(not known, raw))
+                add(f"stadium:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", preview=True, **unsupported(not known, raw))
             elif raw.get("trainerType"):
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], CANT_PLAY, **unsupported(True, raw))
         for x in hand + in_play:     # Abilities aren't played yet: each shows greyed, with a link asking for it
