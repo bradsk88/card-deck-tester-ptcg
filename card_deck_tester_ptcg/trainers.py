@@ -282,10 +282,29 @@ def do_generator(mt, p, m, card):
     found = [x for x in top if is_basic_energy(mt.raw(x)) and sym in energy_provides(mt.raw(x))][:int(m.group(2))]
     targets = generator_targets(mt, p, sym)
     with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and finds {mt.plural(len(found), 'Energy card')}.", p):
-        for e in found:
+        for k, e in enumerate(found):
             pk = min(targets, key=lambda x: mt.best_attack_need(x)[0] or 99)
+            if p in t.humans and len(targets) > 1:      # a person puts each one where they like
+                c = t.choose(p, f"Choose the Pokémon to attach {mt.name(e)} to" + (f" ({k + 1} of {len(found)})" if len(found) > 1 else ""),
+                             [{"id": f"onto:{x.uid}", "label": f"Attach to {mt.name(x)}", "short": "Attach here", "uids": [x.uid]}
+                              for x in targets])
+                pk = t.pieces[int(c.split(":")[1])]
             t.attach(e, pk)
         t.shuffle(p)
+
+
+def generator_can(mt, p, m, card):
+    """The rule, not the AI's judgement: a Benched Pokémon of the type to put the Energy on."""
+    return bool(generator_targets(mt, p, m.group(3)))
+
+
+def pick_in_play(mt, p, cands, prompt, verb, ai):
+    """One of `cands` (Pokémon in play) for `p`: a person picks it when there's more than one, the AI takes `ai`."""
+    t = mt.t
+    if p not in t.humans or len(cands) < 2:
+        return ai if ai is not None else (cands[0] if cands else None)
+    c = t.choose(p, prompt, [{"id": f"in:{x.uid}", "label": f"{verb} {mt.name(x)}", "short": verb, "uids": [x.uid]} for x in cands])
+    return t.pieces[int(c.split(":")[1])]
 
 
 def switch_pick(mt, p):
@@ -300,9 +319,15 @@ def switch_worth(mt, p, m, card):
     return 3.0 if not mt.ready_damage(a) and mt.ready_damage(b) else None
 
 
+def switch_can(mt, p, m, card):
+    return bool(mt.t.zone(p, "active") and mt.t.zone(p, "bench"))
+
+
 def do_switch(mt, p, m, card):
     t = mt.t
-    a, b = t.zone(p, "active")[0], switch_pick(mt, p)
+    a = t.zone(p, "active")[0]
+    b = pick_in_play(mt, p, t.zone(p, "bench"), "Choose the Benched Pokémon to switch in", "Switch in",
+                     None if p in t.humans else switch_pick(mt, p))
     with t.step(f"{t.names[p]} switches {mt.name(a)} with {mt.name(b)}.", p):
         t.swap(a, b)
 
@@ -327,9 +352,14 @@ def gust_worth(mt, p, m, card):
     return 3.0 * prize_value(mt.raw(x)) if x else None
 
 
+def gust_can(mt, p, m, card):
+    return bool(mt.t.zone(1 - p, "active") and mt.t.zone(1 - p, "bench"))
+
+
 def do_gust(mt, p, m, card):
     t, o = mt.t, 1 - p
-    x = gust_target(mt, p)
+    x = pick_in_play(mt, p, t.zone(o, "bench"), f"Choose the Pokémon to bring into {t.names[o]}'s Active Spot", "Bring in",
+                     None if p in t.humans else gust_target(mt, p))
     with t.step(f"{t.names[p]} brings {mt.name(x)} into {t.names[o]}'s Active Spot.", p):
         t.swap(t.zone(o, "active")[0], x)
 
@@ -454,10 +484,35 @@ def worth(mt, p, card):
     return total
 
 
-# The pieces whose choice is still made for a person by the AI's rule (the rest ask them, or have nothing to choose)
-CHOSEN_FOR_YOU = {do_switch: "The Benched Pokémon that comes in is chosen for you",
-                  do_gust: "Which of their Benched Pokémon comes in is chosen for you",
-                  do_generator: "Which Pokémon gets each Energy is chosen for you"}
+# The pieces whose choice is still made for a person by the AI's rule (the rest ask them, or have nothing to choose);
+# empty since Switch, Boss's Orders and Electric Generator ask (2026-12-21): a new one gets a note and a Report link
+CHOSEN_FOR_YOU = {}
+
+# What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
+CAN = {do_switch: switch_can, do_gust: gust_can, do_generator: generator_can}
+
+
+# Why the rule stops it, shown on the greyed move
+CAN_WHY = {do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon",
+           do_generator: lambda m: f"No Benched {next((k for k, v in TYPE_SYMBOL.items() if v == m.group(3)), m.group(3))} Pokémon"}
+
+
+def why_not(mt, p, card):
+    """Why a person may not play this Item or Supporter now (the rule's check where CAN has one, else `worth`'s:
+    "Can't be played now"), or None if they may."""
+    for (_, w, do, _), m in plan(mt.raw(card)) or [(None, None)]:
+        if w is None:
+            return "Can't be played now"
+        if do in CAN:
+            if not CAN[do](mt, p, m, card):
+                return CAN_WHY[do](m)
+        elif w(mt, p, m, card) is None:
+            return "Can't be played now"
+    return None
+
+
+def playable(mt, p, card):
+    return why_not(mt, p, card) is None
 
 
 def auto_note(raw):

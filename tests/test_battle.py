@@ -955,17 +955,55 @@ def test_a_stadium_this_app_cant_play_is_greyed_with_a_report_link():
     assert o["off"] == "This app can't play this card yet" and "report" in o
 
 
-def test_a_trainers_note_names_only_the_choices_still_made_for_you():
-    """Nest Ball asks you (no note); Switch, Boss's Orders, a discard cost and Electric Generator still choose for you."""
-    assert trainers.auto_note(NEST) is None and trainers.auto_note(RESEARCH) is None
-    assert trainers.auto_note(BOSS) == "Which of their Benched Pokémon comes in is chosen for you"
+def test_switch_boss_and_generator_are_yours_to_play_and_to_choose():
+    """Switch, Boss's Orders and Electric Generator (dev, 2026-12-21: option A): a person is greyed out only by the
+    rule (a Benched Pokémon to switch in, to bring in, of the type to put Energy on), not by the AI's judgement of when
+    they're worth it, and picks what comes in and where each Energy goes; no 'chosen for you' note is left."""
+    from card_deck_tester.battle import Pending, Table
     switch = trainer("Switch", "Item", "Switch your Active Pokémon with 1 of your Benched Pokémon.")
-    assert trainers.auto_note(switch) == "The Benched Pokémon that comes in is chosen for you"
-    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[NEST])
-    t.move(t.zone(0, "deck")[0], "hand")
+    gen = trainer("Fire Generator", "Item", "Look at the top 5 cards of your deck and attach up to 2 Basic {R} Energy cards you find there "
+                  "to your Benched {R} Pokémon in any way you like. Shuffle the other cards back into your deck.")
+    for c in (NEST, RESEARCH, BOSS, switch, gen):
+        assert trainers.auto_note(c) is None
+
+    def table(hand, mine, theirs, deck=()):
+        raws = {r["id"]: r for r in (*hand, *mine, *theirs, *deck)}
+        card = lambda r: Card(r["id"], r["name"], "pokemon")
+        t = Table(ZONES, [[*map(card, mine), *map(card, hand), *map(card, deck)], list(map(card, theirs))], ["A", "B"], 1)
+        for side, n in ((0, len(mine)), (1, len(theirs))):
+            for k, x in enumerate(list(t.zone(side, "deck"))[:n]):
+                t.move(x, "active" if k == 0 else "bench")
+        for x in list(t.zone(0, "deck"))[:len(hand)]:
+            t.move(x, "hand")
+        t.turn, t.humans = 3, {0}
+        return t, Match(t, raws)
+    ready = mon("Ready", attacks=[("Hit", [], "30", None)])
+    # Switch with an Active that can attack: the AI wouldn't, a person may, and picks which of two comes in
+    t, mt = table([switch], [ready, mon("B1"), mon("B2")], [mon("Big", 300)])
+    card = t.zone(0, "hand")[0]
+    assert trainers.worth(mt, 0, card) is None and trainers.playable(mt, 0, card)
+    with pytest.raises(Pending):
+        trainers.play(mt, 0, card)
+    assert t.pending["prompt"] == "Choose the Benched Pokémon to switch in"
+    t, mt = table([switch], [ready, mon("B1"), mon("B2")], [mon("Big", 300)])
+    t.choices = [f"in:{next(x for x in t.zone(0, 'bench') if mt.name(x) == 'B2').uid}"]
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert mt.name(t.zone(0, "active")[0]) == "B2"
+    t, mt = table([switch], [ready], [mon("Big", 300)])                  # the rule: no Bench, no Switch
+    assert not trainers.playable(mt, 0, t.zone(0, "hand")[0])
     o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))
-    assert "note" not in o and "report" not in o
-    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[BOSS])
-    t.move(t.zone(0, "deck")[0], "hand")
-    o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))
-    assert o["note"].endswith("chosen for you") and "let%20me%20choose%20in%20Boss" in o["report"]   # a gap: report it
+    assert o["off"] == "No Benched Pokémon to switch in" and "note" not in o
+    # Boss's Orders when nothing on their Bench can be Knocked Out: a person picks which one comes in
+    t, mt = table([BOSS], [mon("Weak")], [mon("Big", 300), mon("T1", 300), mon("T2", 300)])
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None and trainers.playable(mt, 0, t.zone(0, "hand")[0])
+    t.choices = [f"in:{next(x for x in t.zone(1, 'bench') if mt.name(x) == 'T2').uid}"]
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert mt.name(t.zone(1, "active")[0]) == "T2"
+    # Fire Generator: each Energy found goes where the person says
+    t, mt = table([gen], [mon("A"), mon("B1"), mon("B2")], [mon("Big", 300)], deck=[FIRE, FIRE, NEST])
+    b2 = next(x for x in t.zone(0, "bench") if mt.name(x) == "B2")
+    t.choices = [f"onto:{b2.uid}", f"onto:{b2.uid}"]
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert [mt.name(e) for e in b2.attached] == ["Fire Energy"] * 2
+    t, mt = table([gen], [mon("A")], [mon("Big", 300)], deck=[FIRE])     # the rule: a Benched Pokémon of the type
+    assert trainers.why_not(mt, 0, t.zone(0, "hand")[0]) == "No Benched Fire Pokémon"

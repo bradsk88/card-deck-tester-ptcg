@@ -1046,7 +1046,7 @@ class Match:
                 off = (CANT_PLAY if not trainers.plan(raw) else
                        "No Supporter on the first turn" if supporter and t.turn == 1 else
                        "You already played a Supporter this turn" if supporter and self.supporter_turn == t.turn else
-                       "Can't be played now" if trainers.worth(self, p, x) is None else None)
+                       trainers.why_not(self, p, x))
                 note = trainers.auto_note(raw)
                 gap = {"report": report_url(raw, raw.get("name"), raw.get("effect"), chosen=note)} if note else unsupported(not trainers.plan(raw), raw)
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **({"note": note} if note else {}), **gap)
