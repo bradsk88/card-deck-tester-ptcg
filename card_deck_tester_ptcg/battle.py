@@ -6,7 +6,8 @@ benching Basic Pokémon, evolving, one Energy attachment a turn, retreating, att
 Resistance, Knock Outs, Prize cards, and the three ways to win. Attack effects played: coin-flip damage,
 "can't attack during your next turn", and discarding Energy from the attacker.
 Trainers (see trainers.py): Items and one Supporter a turn whose whole text is understood, and Tools that add HP or
-damage. Not played yet: Stadiums, other Trainers, Abilities, other attack effects, Special Conditions.
+damage, and the Stadiums a person plays (Academy at Night: put a card back on the deck; the AI plays no Stadium).
+Not played yet: other Trainers, Abilities, other attack effects, Special Conditions.
 
 The AI is greedy: it attacks for a Knock Out if it can, otherwise for the most damage; it puts Energy where it
 gets an attack ready soonest (the Active Pokémon first); it retreats when the Active Pokémon can't attack but
@@ -27,7 +28,8 @@ ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
          BattleZone("prizes", "Prize cards", "spread", hidden=True, area="left", line=0),
          BattleZone("active", "Active", "slot", tall=True, main=True),     # big, beside the Bench and hand
          BattleZone("bench", "Bench", "row", line=0, size=5),
-         BattleZone("hand", "Hand", "hand", line=1)]
+         BattleZone("hand", "Hand", "hand", line=1),
+         BattleZone("stadium", "Stadium", "pile", area="left", line=1)]   # one Stadium in play in all: on the side that played it
 BENCH_SIZE = 5
 PRIZES = 6
 ALL_TYPES = set(TYPE_SYMBOL.values())
@@ -215,7 +217,34 @@ class Match:
         self.t, self.raws = table, raws
         table.limit, table.limit_label = self.hp, "HP"     # shown beside the Active's damage, Tools included
         self.supporter_turn = None
+        self.stadium_turn = {}      # player: the turn they last played a Stadium (one a turn)
+        self.topdeck_turn = {}      # player: the turn they last used a Stadium's put-a-card-back (once a turn)
         self.fuzz = FUZZ
+
+    def stadium(self):
+        """The Stadium in play (on either side), or None."""
+        return next((x for q in (0, 1) for x in self.t.zone(q, "stadium")), None)
+
+    def play_stadium(self, p, x):
+        """`x` goes into play; the Stadium there before goes to its owner's discard pile."""
+        t, old = self.t, self.stadium()
+        gone = f" {self.name(old)} goes to the discard pile." if old else ""
+        with t.step(f"{t.names[p]} plays {self.name(x)}.{gone}", p):
+            if old:
+                t.move(old, "discard", spill=True)
+            t.move(x, "stadium")
+            t.played(x)
+            t.reveal(x)
+        self.stadium_turn[p] = t.turn
+
+    def do_topdeck(self, p):
+        """A Stadium's 'put a card from your hand on top of your deck': the person picks the card (or none)."""
+        t = self.t
+        got = trainers.choose_cards(self, p, t.zone(p, "hand"), 1, "Choose a card to put on top of your deck", ai=[])
+        if got:
+            self.topdeck_turn[p] = t.turn
+            with t.step(f"{t.names[p]} puts a card from their hand on top of their deck ({self.name(self.stadium())}).", p):
+                t.move(got[0], "deck", top=True)
 
     def fuzzed(self, score):
         return score * (1 + self.t.rng.uniform(-self.fuzz, self.fuzz)) if self.fuzz else score
@@ -990,10 +1019,21 @@ class Match:
                        "No Supporter on the first turn" if supporter and t.turn == 1 else
                        "You already played a Supporter this turn" if supporter and self.supporter_turn == t.turn else
                        "Can't be played now" if trainers.worth(self, p, x) is None else None)
-                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, note="Its choices are made for you for now", short="Play",
+                note = trainers.auto_note(raw)
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **({"note": note} if note else {}),
                     **unsupported(not trainers.plan(raw), raw))
+            elif raw.get("trainerType") == "Stadium":
+                here, known = self.stadium(), trainers.stadium_kind(raw)
+                off = (CANT_PLAY if not known else
+                       "You already played a Stadium this turn" if self.stadium_turn.get(p) == t.turn else
+                       f"{self.name(x)} is already in play" if here and self.name(here) == self.name(x) else None)
+                add(f"stadium:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **unsupported(not known, raw))
             elif raw.get("trainerType"):
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], CANT_PLAY, **unsupported(True, raw))
+        here = self.stadium()
+        if here and trainers.stadium_kind(self.raw(here)) == "topdeck" and hand:
+            add("topdeck", "Put a card from your hand on top of your deck", [here],
+                f"You already used {self.name(here)} this turn" if self.topdeck_turn.get(p) == t.turn else None, short="Put a card back")
         if active:
             a = active[0]
             cost = int(self.raw(a).get("retreat") or 0)
@@ -1032,6 +1072,9 @@ class Match:
                 return False
             if kind == "attack":
                 return self.strike(p, self.attacks(t.zone(p, "active")[0])[int(ids[0])])
+            if kind == "topdeck":
+                self.do_topdeck(p)
+                continue
             x = t.pieces[int(ids[0])]
             pk = t.pieces[int(ids[1])] if len(ids) > 1 else None
             if kind == "bench":
@@ -1046,6 +1089,8 @@ class Match:
                     t.attach(x, pk)
                     t.played(x)
                 energy_done = energy_done or kind == "energy"
+            elif kind == "stadium":
+                self.play_stadium(p, x)
             elif kind == "trainer":
                 if self.raw(x).get("trainerType") == "Supporter":
                     self.supporter_turn = t.turn

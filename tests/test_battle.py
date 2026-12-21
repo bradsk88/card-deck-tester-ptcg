@@ -849,3 +849,68 @@ def test_touring_draws_cards_after_the_attack():
     assert go("Draw cards until you have 6 cards in your hand.", hand=4) == (6, 8)
     assert go("Draw cards until you have 6 cards in your hand.", hand=7) == (7, 10)
     assert go("Draw 2 cards.", deck=1) == (1, 0)
+
+
+ACADEMY = trainer("Academy at Night", "Stadium", "Once during each player's turn, that player may put a card from their hand on top of "
+                  "their deck.")
+FIELD = trainer("Odd Field", "Stadium", "Something no rule here covers.")
+
+
+def test_academy_at_night_puts_a_card_from_the_hand_on_top_of_the_deck():
+    """Academy at Night (sv06.5-054, ptcg#9): a Stadium stays in play; once a turn a person may put a hand card back on top."""
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[ACADEMY, ACADEMY, NEST, FIRE, FIRE])
+    t.humans = {0}
+    for x in t.zone(0, "deck")[:4]:
+        t.move(x, "hand")
+    s1, s2, ball, fire = t.zone(0, "hand")
+    opts = {o["id"]: o for o in mt.turn_options(0, False, False)}
+    assert not opts[f"stadium:{s1.uid}"].get("off") and "topdeck" not in opts
+    t.choices = [f"stadium:{s1.uid}", "topdeck", f"take:{ball.uid}", "end"]
+    mt.human_turn(0)
+    assert t.zone(0, "stadium") == [s1] and t.zone(0, "deck")[0] is ball and ball not in t.zone(0, "hand")
+    opts = {o["id"]: o for o in mt.turn_options(0, False, False)}
+    assert opts["topdeck"]["off"] == "You already used Academy at Night this turn"
+    assert opts[f"stadium:{s2.uid}"]["off"] == "You already played a Stadium this turn"
+    t.turn += 2
+    opts = {o["id"]: o for o in mt.turn_options(0, False, False)}
+    assert not opts["topdeck"].get("off") and opts[f"stadium:{s2.uid}"]["off"] == "Academy at Night is already in play"
+    t.choices += ["topdeck", "done", "end"]          # Take none: nothing moves, and it's still there to use
+    mt.human_turn(0)
+    assert t.zone(0, "hand") == [s2, fire] and not {o["id"]: o for o in mt.turn_options(0, False, False)}["topdeck"].get("off")
+    assert {o["id"]: o for o in mt.turn_options(1, False, False)}.get("topdeck") is None   # B's hand is empty
+
+
+def test_a_new_stadium_sends_the_old_one_to_its_owners_discard_pile():
+    second = trainer("Night Two", "Stadium", ACADEMY["effect"])
+    raws = {r["id"]: r for r in (ACADEMY, second)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(ACADEMY)], [card(second), card(ACADEMY)]], ["A", "B"], 1)
+    mt = Match(t, raws)
+    (mine,), (theirs, same) = t.zone(0, "deck"), t.zone(1, "deck")
+    t.turn = 3
+    mt.play_stadium(0, mine)
+    assert mt.stadium() is mine
+    t.move(same, "hand")
+    t.turn = 4
+    assert next(o for o in mt.turn_options(1, False, False) if o["id"] == f"stadium:{same.uid}")["off"] == "Academy at Night is already in play"
+    mt.play_stadium(1, theirs)
+    assert mt.stadium() is theirs and t.zone(0, "discard") == [mine] and t.zone(0, "stadium") == []
+    assert logs(t)[-1] == "B plays Night Two. Academy at Night goes to the discard pile."
+
+
+def test_a_stadium_this_app_cant_play_is_greyed_with_a_report_link():
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[FIELD])
+    t.move(t.zone(0, "deck")[0], "hand")
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("stadium:"))
+    assert o["off"] == "This app can't play this card yet" and "report" in o
+
+
+def test_a_trainers_note_names_only_the_choices_still_made_for_you():
+    """Nest Ball asks you (no note); Switch, Boss's Orders, a discard cost and Electric Generator still choose for you."""
+    assert trainers.auto_note(NEST) is None and trainers.auto_note(RESEARCH) is None
+    assert trainers.auto_note(BOSS) == "Which of their Benched Pokémon comes in is chosen for you"
+    switch = trainer("Switch", "Item", "Switch your Active Pokémon with 1 of your Benched Pokémon.")
+    assert trainers.auto_note(switch) == "The Benched Pokémon that comes in is chosen for you"
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[NEST])
+    t.move(t.zone(0, "deck")[0], "hand")
+    assert "note" not in next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))

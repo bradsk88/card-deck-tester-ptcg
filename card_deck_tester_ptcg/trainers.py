@@ -3,7 +3,8 @@ switch, ...); a card is played only when pieces cover all of its text, so nothin
 can say what it's worth now (None: it can't be played) and do itself; a card is worth the sum of its pieces.
 
 Pokémon Tools (TOOLS) stay attached and change HP or damage; the Match asks `tool_hp` and `tool_damage`.
-Not played yet: Stadiums, and Trainers whose text has a piece not listed here."""
+Stadiums (STADIUMS) stay in play for both players; the Match offers what one lets a player do as a move of its own.
+Not played yet: Trainers whose text has a piece not listed here."""
 
 import re
 
@@ -401,6 +402,17 @@ TOOLS = [  # (pattern, kind, ...): HP or damage a Tool gives the Pokémon it's a
                 r"\(before applying Weakness and Resistance\)\."), "ex damage"),
 ]
 
+STADIUMS = [  # (pattern, kind): what a Stadium in play lets each player do on their turn (a move the Match offers)
+    (re.compile(r"Once during each player's turn, that player may put a card from their hand on top of their deck\."), "topdeck"),
+]
+
+
+def stadium_kind(raw):
+    """The STADIUMS kind covering all of a Stadium's text, or None if this app can't play it yet."""
+    text = (raw.get("effect") or "").strip()
+    return next((kind for pat, kind in STADIUMS if pat.fullmatch(text)), None)
+
+
 _plans = {}
 
 
@@ -436,6 +448,19 @@ def worth(mt, p, card):
             return None
         total += v
     return total
+
+
+# The pieces whose choice is still made for a person by the AI's rule (the rest ask them, or have nothing to choose)
+CHOSEN_FOR_YOU = {do_switch: "The Benched Pokémon that comes in is chosen for you",
+                  do_gust: "Which of their Benched Pokémon comes in is chosen for you",
+                  do_cost: "The cards you discard are chosen for you",
+                  do_generator: "Which Pokémon gets each Energy is chosen for you"}
+
+
+def auto_note(raw):
+    """What playing this Trainer chooses for a person rather than asking them ('; '-joined), or None."""
+    notes = [CHOSEN_FOR_YOU[eff[2]] for eff, _ in plan(raw) or [] if eff[2] in CHOSEN_FOR_YOU]
+    return "; ".join(dict.fromkeys(notes)) or None
 
 
 def is_late(raw):
