@@ -253,6 +253,27 @@ def do_hand(mt, p, m, card):
         t.shuffle(p)
 
 
+def attach_self_worth(mt, p, m, card):
+    """An Ability's search that attaches what it finds to the Pokémon using it (Electrogenesis, Pawmot sv01-076)."""
+    test = kind_test(mt, m.group(3))
+    if test is None:
+        return None
+    if not any(test(x) for x in mt.t.zone(p, "deck")):
+        return 0.0 if p in mt.t.humans else None   # a person may search a deck that holds none: they learn it then
+    return 1.5
+
+
+def do_attach_self(mt, p, m, card):
+    t = mt.t
+    test = kind_test(mt, m.group(3))
+    got = choose_cards(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m),
+                       f"Choose a card from your deck to attach to {mt.name(card)}", among=t.zone(p, "deck"), kind=m.group(3))
+    with t.step(f"{t.names[p]} searches their deck and attaches {', '.join(mt.name(x) for x in got) or 'nothing'} to {mt.name(card)}.", p):
+        for x in got:
+            t.attach(x, card)
+        t.shuffle(p)
+
+
 def look_worth(mt, p, m, card):
     top = mt.t.zone(p, "deck")[:int(m.group(1))]
     return sum(need(mt, p, x) for x in pick(mt, p, top, int(m.group(2)))) / 3 if top else None
@@ -434,6 +455,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      lambda mt, p, m, c: less(draw_worth(mt, p, shuffle_draw_n(mt, p, m), 0), hand_left(mt, p, c) * 0.8), do_shuffle_hand_draw, False),
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
     (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
+    (SEARCH + r" and attach (?:it|them) to this Pokémon\. Then, shuffle your deck\.", attach_self_worth, do_attach_self, False),     # Abilities
     (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
      look_worth, do_look, False),
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
@@ -485,7 +507,7 @@ def plan(raw):
                     out = None
                     break
         if out and raw.get("trainerType") != "Tool" and any(
-                eff[2] in (do_hand, do_bench) and kind_test(_ANY_MT, m.group(3)) is None for eff, m in out):
+                eff[2] in (do_hand, do_bench, do_attach_self) and kind_test(_ANY_MT, m.group(3)) is None for eff, m in out):
             out = None                                    # a search for a kind this app can't read yet
         _plans[key] = out or None
     return _plans[key]

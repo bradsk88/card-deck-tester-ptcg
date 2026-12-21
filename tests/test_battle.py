@@ -1170,3 +1170,23 @@ def test_tandem_unit_is_used_once_a_turn_from_play():
         "Miraidon ex already used Tandem Unit this turn"
     mt.use_abilities(0)
     assert len(t.zone(0, "bench")) == 2                       # once a turn
+
+
+ELECTRO = {**mon("Pawmot", 130, stage="Stage 2", types=("Lightning",)), "id": "t-pawmot", "abilities": [{"type": "Ability", "name": "Electrogenesis",
+           "effect": "Once during your turn, you may search your deck for a Basic {L} Energy card and attach it to this Pokémon. "
+                     "Then, shuffle your deck."}]}
+
+
+def test_electrogenesis_attaches_a_searched_energy_to_itself():
+    """ptcg#16: Electrogenesis (Pawmot sv01-076): the Energy found goes onto the Pokémon using the Ability."""
+    from card_deck_tester.battle import Pending
+    t, mt, a, d = table_with(ELECTRO, mon("Big", 300), deck=[energy("Lightning"), energy("Fire"), mon("Zap", types=("Lightning",))])
+    t.humans = {0}
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert o["label"] == "Use Electrogenesis" and "off" not in o
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert [o["label"] for o in t.pending["options"] if not o.get("off") and o["id"] != "done"] == ["Lightning Energy"]
+    t, mt, a, d = table_with(ELECTRO, mon("Big", 300), deck=[energy("Lightning"), energy("Fire")])
+    mt.use_abilities(0)                                       # the AI uses it
+    assert [mt.name(x) for x in a.attached] == ["Lightning Energy"] and len(t.zone(0, "deck")) == 1
