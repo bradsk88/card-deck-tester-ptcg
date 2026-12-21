@@ -89,7 +89,14 @@ PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damag
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
 # "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage." (Cross-Cut): a kind the card
 # says (stage, ex/V/EX/GX/VMAX by name, a type), or two with "or"; group 1 the kind, group 2 how much more (see Match.active_is)
-ONE_KIND = (r"(?:Evolution|Basic|Stage [12]) Pokémon|Pokémon(?: (?:ex|<em>ex</em>|\{ex\}|V|VMAX)|-EX|-GX)|"
+CONDITIONS = ("Asleep", "Burned", "Confused", "Paralyzed", "Poisoned")
+TURNED = ("Asleep", "Confused", "Paralyzed")        # a Pokémon has one of these at a time (a new one replaces the old)
+_COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
+# "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "The Defending Pokémon
+# is now ...", "This Pokémon is now Asleep.", after a heads or not, one to three of them
+INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>[Tt]he Defending Pokémon|[Yy]our opponent['’]s Active "
+                     rf"Pokémon|[Tt]his Pokémon) is now {_COND}(?:(?:,| and)(?: is now)? {_COND})?(?:,? and(?: is now)? {_COND})?\.")
+ONE_KIND = (r"(?:Evolution|Basic|Stage [12]) Pokémon|Asleep|Burned|Confused|Paralyzed|Poisoned|Pokémon(?: (?:ex|<em>ex</em>|\{ex\}|V|VMAX)|-EX|-GX)|"
             r"(?:\{[GRWLPFDMNC]\}|Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless)(?: or (?:Grass|Fire|Water|"
             r"Lightning|Psychic|Fighting|Darkness|Metal|Dragon|Colorless))? Pokémon")
 IF_ACTIVE_IS = re.compile(rf"If your opponent['’]s Active Pokémon is (?:an? )?((?:{ONE_KIND})(?: or (?:{ONE_KIND}))?), this attack does (\d+) more "
@@ -113,7 +120,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, INFLICT, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
 
 
@@ -229,6 +236,8 @@ class Match:
         types = set(raw.get("types") or [])
         for kind in re.split(r" or (?=Pokémon|\{|Evolution|Basic|Stage)", kinds):
             kind = kind.removesuffix(" Pokémon").replace("<em>ex</em>", "ex").replace("{ex}", "ex")
+            if kind in CONDITIONS and kind in piece.tags:
+                return True
             if kind == "Evolution" and raw.get("stage") not in (None, "Basic"):
                 return True
             if kind in ("Basic", "Stage 1", "Stage 2") and raw.get("stage") == kind.replace(" ", ""):
@@ -282,8 +291,8 @@ class Match:
             d = t.zone(1 - p, "active")
             if not d or not re.search(r"[- ]EX$", self.name(d[0])):
                 return "the opponent's Active Pokémon isn't a Pokémon-EX"
-        if NOT_CONFUSED_IF.search(text):
-            return "it isn't Confused (Special Conditions aren't played yet)"
+        if NOT_CONFUSED_IF.search(text) and "Confused" not in a.tags:
+            return "it isn't Confused"
         return None
 
     def best_attack_need(self, piece, extra=()):
@@ -419,7 +428,7 @@ class Match:
             with t.step(f"{t.names[p]} draws a card.", p):
                 t.draw(p)
             if p in t.humans:
-                if self.human_turn(p):
+                if self.human_turn(p) or self.checkup(p):
                     return
                 p = 1 - p
                 continue
@@ -431,7 +440,7 @@ class Match:
             self.attach_tools(p)
             self.retreat(p)
             self.play_trainers(p, late=True)
-            if t.turn > 1 and self.attack(p):
+            if t.turn > 1 and self.attack(p) or self.checkup(p):
                 return
             if solo and len(t.own_turns(0)) >= t.solo_turns:
                 return t.end(None, f"{t.names[0]} played {self.plural(t.solo_turns, 'turn')}.")
@@ -564,7 +573,7 @@ class Match:
             return
         a = active[0]
         cost = int(self.raw(a).get("retreat") or 0)
-        if len(self.energies(a)) < cost:
+        if len(self.energies(a)) < cost or self.stuck(a):
             return
         if not self.ready_damage(a):      # it can't attack: send out one that can
             ready = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
@@ -596,6 +605,8 @@ class Match:
         if not t.zone(p, "active") or not t.zone(o, "active"):
             return False
         a, d = t.zone(p, "active")[0], t.zone(o, "active")[0]
+        if self.stuck(a):
+            return False
         # any attack that does damage or is worth something beats passing, however much its costs take off
         choices = [(self.fuzzed(w), atk) for atk in self.payable(a) if (w := self.attack_worth(a, d, atk)) > 0 or self.ready_damage_of(a, atk)]
         if not choices:
@@ -636,6 +647,11 @@ class Match:
         if m := SELF_DAMAGE.search(text):
             hurt = int(m.group(1))
             worth -= 100 * prize_value(self.raw(a)) if a.marks + hurt >= self.hp(a) else hurt * 0.7
+        for m in INFLICT.finditer(text):
+            onto = a if m.group("who").lower().startswith("this") else d
+            sign = -1 if onto is a else 1
+            for c in filter(None, m.group(3, 4, 5)):
+                worth += sign * {"Poisoned": 10, "Burned": 15, "Asleep": 15, "Paralyzed": 25, "Confused": 10}[c] * (0.5 if m.group("flip") else 1)
         if LOCK.search(text):
             worth -= 20
         if m := DISCARD.search(text):
@@ -649,6 +665,10 @@ class Match:
         o = 1 - p
         a, d = t.zone(p, "active")[0], t.zone(o, "active")[0]
         n = len(self.energies(a))
+        if "Confused" in a.tags and not t.flip(f"{self.name(a)} is Confused"):
+            with t.step(f"{self.name(a)} is Confused: tails, so instead of {atk.get('name')} it does 30 damage to itself.", p):
+                t.mark(a, a.marks + 30)
+            return a.marks >= self.hp(a) and self.knock_out(o, a)
         if why := self.does_nothing(a, atk):
             with t.step(f"{self.name(a)} uses {atk.get('name')}, which does nothing: {why}.", p):
                 t.reveal(a, atk.get("name", ""))
@@ -687,6 +707,13 @@ class Match:
         if (m := HEAL_SELF.search(text)) and a.marks:
             with t.step(f"{self.name(a)} heals {min(a.marks, int(m.group(1)))} damage.", a.owner):
                 t.mark(a, max(0, a.marks - int(m.group(1))))
+        for m in INFLICT.finditer(text):
+            onto = a if m.group("who").lower().startswith("this") else d
+            if onto.zone != "active" or (m.group("flip") and not t.flip(atk.get("name", ""))):
+                continue
+            cs = [c for c in m.group(3, 4, 5) if c]
+            with t.step(f"{self.name(onto)} is now {' and '.join(cs)}.", a.owner):
+                self.inflict(onto, cs)
         if m := GUARD.search(text):
             a.state["guard"] = (t.turn + 1, int(m.group(1)))
         if (m := STRIKE_DOWN.search(text)) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
@@ -781,6 +808,53 @@ class Match:
                 t.move(x, where)
             if where == "deck":
                 t.shuffle(p)
+
+    # --- Special Conditions (kept as the piece's tags, which come off when it leaves the Active Spot) --------------
+
+    def stuck(self, piece):
+        """The Special Condition that stops `piece` attacking and retreating (Asleep, Paralyzed), or None."""
+        return next((c for c in ("Asleep", "Paralyzed") if c in piece.tags), None)
+
+    def inflict(self, piece, conds):
+        keep = [c for c in piece.tags if c not in conds and not (c in TURNED and any(n in TURNED for n in conds))]
+        if "Paralyzed" in conds:
+            piece.state["paralyzed"] = self.t.turn
+        self.t.tag(piece, sorted(keep + list(conds), key=CONDITIONS.index))
+
+    def cure(self, piece, cond):
+        self.t.tag(piece, [c for c in piece.tags if c != cond])
+
+    def checkup(self, p):
+        """Between turns (`p`'s has just ended): Poisoned does 10, Burned 20 then a coin to get over it, Asleep a coin
+        to wake, Paralyzed wears off after its owner's turn; then the Knock Outs. -> True if the game ended."""
+        t = self.t
+        for side in (p, 1 - p):
+            for x in [y for y in t.zone(side, "active") if y.tags]:
+                name = self.name(x)
+                if "Poisoned" in x.tags:
+                    with t.step(f"{name} is Poisoned: 10 damage.", side):
+                        t.mark(x, x.marks + 10)
+                if "Burned" in x.tags:
+                    with t.step(f"{name} is Burned: 20 damage.", side):
+                        t.mark(x, x.marks + 20)
+                        heads = t.flip(f"{name} is Burned")
+                        with t.step("Heads: it is no longer Burned." if heads else "Tails: it is still Burned."):
+                            if heads:
+                                self.cure(x, "Burned")
+                if "Asleep" in x.tags:
+                    with t.step(f"{name} is Asleep.", side):
+                        heads = t.flip(f"{name} is Asleep")
+                        with t.step("Heads: it wakes up." if heads else "Tails: it stays Asleep."):
+                            if heads:
+                                self.cure(x, "Asleep")
+                if "Paralyzed" in x.tags and side == p and x.state.get("paralyzed", t.turn) < t.turn:
+                    with t.step(f"{name} is no longer Paralyzed.", side):
+                        self.cure(x, "Paralyzed")
+        for side in (p, 1 - p):
+            for x in list(t.zone(side, "active")):
+                if x.marks >= self.hp(x) and self.knock_out(1 - side, x):
+                    return True
+        return False
 
     def knock_out(self, p, d):
         """`d` (the other side's) is Knocked Out: `p` takes Prize cards, the other side sends out a new Active
@@ -884,6 +958,7 @@ class Match:
             cost = int(self.raw(a).get("retreat") or 0)
             for pk in bench:
                 off = ("You already retreated this turn" if retreated else
+                       f"{self.name(a)} is {self.stuck(a)}" if self.stuck(a) else
                        f"Retreating needs {self.plural(cost, 'Energy')}" if len(self.energies(a)) < cost else None)
                 paid = f" (discard {self.plural(cost, 'Energy')})" if cost else ""
                 add(f"retreat:{pk.uid}", f"Retreat {self.name(a)} for {self.name(pk)}{paid}", [a, pk], off, group=f"Retreat{paid}")
@@ -891,6 +966,7 @@ class Match:
             for i, atk in enumerate(self.attacks(a)):
                 dmg = atk.get("damage")
                 off = ("The player going first can't attack on their first turn" if t.turn == 1 else
+                       f"{self.name(a)} is {self.stuck(a)}" if self.stuck(a) else
                        "The opponent has no Active Pokémon" if not t.zone(1 - p, "active") else
                        None if atk in payable else
                        f"{self.name(a)} can't use it this turn" if can_pay(atk.get("cost") or [], self.energies(a)) else

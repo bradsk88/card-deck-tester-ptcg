@@ -57,7 +57,8 @@ def test_effect_played_only_when_all_its_text_is():
     assert effect_played({"effect": ""}) and effect_played({"effect": "Flip 2 coins. This attack does 30 damage for each heads."})
     assert effect_played({"effect": "During your next turn, this Pokémon can't attack."})
     assert effect_played({"effect": "Discard 2 Energy from this Pokémon. During your next turn, this Pokémon can't use Bolt."})
-    assert not effect_played({"effect": "Your opponent's Active Pokémon is now Paralyzed."})
+    assert effect_played({"effect": "Your opponent's Active Pokémon is now Paralyzed."})
+    assert not effect_played({"effect": "Your opponent's Active Pokémon is now Paralyzed. Your opponent can't play Items during their next turn."})
 
 
 def test_prize_values():
@@ -644,7 +645,12 @@ def test_more_damage_if_the_opponents_active_is_a_kind():
     assert d.marks == 90     # older printings write ’
     t, mt, a, d = face_off(mon("Att", attacks=[("Go", ["Colorless"], "30", "If your opponent's Active Pokémon is Poisoned, this attack does "
                                                 "50 more damage.")]), mon("Big", 300))
-    assert not effect_played(mt.attacks(a)[0])     # Special Conditions aren't played yet
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 30                            # not Poisoned
+    t, mt, a, d = face_off(mt.raws["Att"], mon("Big", 300))
+    mt.inflict(d, ["Poisoned"]); mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 80
 
 
 def table_with(attacker, defender, mine=(), deck=()):
@@ -733,3 +739,37 @@ def test_a_person_picks_which_benched_pokemon_energy_assist_attaches_to():
     t.humans, t.choices = {0}, [f"onto:{pud.uid}"]
     mt.strike(0, mt.attacks(a)[0])
     assert on(pud) == ["Water Energy"] and on(ember) == []          # the one picked, with the Energy that helps it
+
+
+def test_special_conditions_from_attacks_checkup_and_what_they_stop():
+    """Poison Sting (Spinarak me06-058) and its siblings: inflicted, the checkup between turns, no attacking or
+    retreating while Asleep or Paralyzed, Confused hurting itself on tails, all gone when it leaves the Active Spot."""
+    sting = lambda text: mon("Spin", attacks=[("Sting", ["Colorless"], "10", text)])
+    t, mt, a, d = face_off(sting("Your opponent's Active Pokémon is now Poisoned."), mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.tags == ["Poisoned"] and d.marks == 10
+    assert not mt.checkup(0) and d.marks == 20 and logs(t)[-1] == "Big is Poisoned: 10 damage."
+    t, mt, a, d = face_off(sting("The Defending Pokémon is now Asleep and Poisoned."), mon("Big", 300))
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.tags == ["Asleep", "Poisoned"] and mt.stuck(d) == "Asleep"
+    mt.inflict(d, ["Confused"])                     # Asleep, Confused and Paralyzed replace each other
+    assert d.tags == ["Confused", "Poisoned"] and not mt.stuck(d)
+    mt.inflict(d, ["Paralyzed"])
+    assert mt.stuck(d) == "Paralyzed" and not mt.attack(1)
+    t.turn += 1; mt.checkup(1)                      # wears off after its owner's next turn
+    assert d.tags == ["Poisoned"]
+    t, mt, a, d = face_off(sting("This Pokémon is now Confused."), mon("Big", 300))
+    mt.strike(0, mt.attacks(a)[0])
+    assert a.tags == ["Confused"] and d.tags == []
+    hurt = []
+    for seed in range(12):                          # a coin each time: tails, 30 to itself and no attack
+        t, mt, a, d = face_off(sting(""), mon("Big", 300))
+        t.rng.seed(seed); mt.inflict(a, ["Confused"]); mt.strike(0, mt.attacks(a)[0])
+        hurt.append((a.marks, d.marks))
+    assert set(hurt) == {(30, 0), (0, 10)}
+    t, mt, a, d = face_off(sting(""), mon("Big", 300))
+    mt.inflict(d, ["Burned"])
+    assert d.tags == ["Burned"]
+    t.move(d, "bench")                              # leaving the Active Spot: they come off
+    assert d.tags == []
