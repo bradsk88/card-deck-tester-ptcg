@@ -378,6 +378,48 @@ def test_call_for_family_benches_basics_from_the_deck():
     assert len(t.zone(0, "bench")) == 1                   # only what the deck has
 
 
+def discard_attach_table(text):
+    """face_off: the attacker's one attack is `text`; Embling (needs Fire) and Puddly (needs Water) on its Bench; a Fire
+    and a Water Energy in its discard pile."""
+    att = mon("Furfrou", attacks=[("Energy Assist", ["Colorless"], "", text)])
+    puddle = mon("Puddly", types=("Water",), attacks=[("Splash", ["Water"], "30", None)])
+    water = energy("Water")
+    raws = {r["id"]: r for r in (att, FIRE, EMBER, puddle, water, SPROUT)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(att), card(FIRE), card(EMBER), card(puddle), card(FIRE), card(water)], [card(SPROUT)]], ["A", "B"], 1)
+    a, e, ember, pud, f, w = t.zone(0, "deck")
+    d, = t.zone(1, "deck")
+    t.move(a, "active"); t.attach(e, a); t.move(ember, "bench"); t.move(pud, "bench"); t.move(f, "discard"); t.move(w, "discard")
+    t.move(d, "active")
+    t.turn = 3
+    return t, Match(t, raws), a, ember, pud
+
+
+def test_energy_from_the_discard_pile_onto_your_pokemon():
+    on = lambda pk: [x.card.name for x in pk.attached]
+    t, mt, a, ember, pud = discard_attach_table("Attach a Basic Energy card from your discard pile to 1 of your Benched Pokémon.")
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert sorted(on(ember) + on(pud)) in (["Fire Energy"], ["Water Energy"]) and len(t.zone(0, "discard")) == 1
+    assert on(ember) in ([], ["Fire Energy"]) and on(pud) in ([], ["Water Energy"])     # each where it helps
+    t, mt, a, ember, pud = discard_attach_table("Attach up to 2 Basic {R} Energy cards from your discard pile to this Pokémon.")
+    mt.strike(0, mt.attacks(a)[0])
+    assert on(a) == ["Fire Energy", "Fire Energy"] and [x.card.name for x in t.zone(0, "discard")] == ["Water Energy"]
+    t, mt, a, ember, pud = discard_attach_table("Attach up to 2 basic Energy cards from your discard pile to your Pokémon in any way you like.")
+    mt.strike(0, mt.attacks(a)[0])
+    assert on(ember) == ["Fire Energy"] and on(pud) == ["Water Energy"]
+    t, mt, a, ember, pud = discard_attach_table("Attach 2 Basic Energy cards from your discard pile to 1 of your Benched Pokémon.")
+    mt.strike(0, mt.attacks(a)[0])
+    assert sorted(on(ember) + on(pud)) == ["Fire Energy", "Water Energy"] and (not on(ember) or not on(pud))     # both on one
+    t, mt, a, ember, pud = discard_attach_table("Attach a Fire Energy card from your discard pile to each of your Benched Pokémon.")
+    mt.strike(0, mt.attacks(a)[0])
+    assert on(ember) == ["Fire Energy"] and on(pud) == []
+    assert any("from their discard pile" in l for l in logs(t))
+    # mid-sentence it is not this effect
+    t, mt, a, *_ = discard_attach_table("Flip a coin. If heads, attach a Basic Energy card from your discard pile to this Pokémon.")
+    assert not effect_played(mt.attacks(a)[0])
+
+
 def hand_table(text, hand, damage=""):
     """face_off against a defender holding `hand` (raw cards), the attacker's one attack being `text`."""
     att = mon("Att", attacks=[("Go", ["Colorless"], damage, text)])

@@ -72,6 +72,12 @@ IF_FEW_IN_HAND = re.compile(rf"If your opponent has (\d+) or fewer cards in {THE
 # like the Trainers that do it (trainers.do_bench): "a", "up to 2" or "2" Basic Pokémon from the deck onto the Bench
 BENCH_SEARCH = re.compile(r"Search your deck for (?:up to (\d+)|a|an|(\d+)) (Basic Pokémon|Basic [\w.'-]+'s Pokémon) and put (?:it|them) "
                           r"onto your Bench\. (?:Then, shuffle your deck|Shuffle your deck afterward)\.")
+# Energy from the discard pile onto your Pokémon, in every wording but those naming one Pokémon or group (214 attacks in TCGdex):
+# group 2/3 the count (up to / exactly; neither: 1), 5/6 its type ({R} or Fire: a basic one), 7 where it goes
+DISCARD_ATTACH = re.compile(r"(?:^|(?<=\. ))Attach (a|an|up to (\d+)|(\d+)) ((?:[Bb]asic )?(?:\{([A-Z])\} |(Grass|Fire|Water|Lightning|Psychic|"
+                            r"Fighting|Darkness|Metal|Fairy|Dragon|Colorless) )?Energy) cards? from your discard pile to (this Pokémon|1 of your "
+                            r"Benched Pokémon|1 of your Pokémon|your Benched Pokémon in any way you like|your Pokémon in any way you like|each of "
+                            r"your Benched Pokémon)\.")
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
 PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
@@ -82,7 +88,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.",
     r"Flip a coin\. If tails, this attack does nothing\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND]
 
@@ -553,6 +559,8 @@ class Match:
             room = 5 - len(t.zone(p, "bench"))
             found = sum(1 for x in t.zone(p, "deck") if self.is_basic(x))
             worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
+        if m := DISCARD_ATTACH.search(text):
+            worth += 12 * len(self.discard_attach_plan(a, m))
         hand = len(t.zone(d.owner, "hand"))
         if (m := KNOCK_OFF.search(text)) and hand:
             worth += 15 * (0.5 if m.group(1) else 1)
@@ -622,6 +630,10 @@ class Match:
         if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
             n, kind = m.group(1) or m.group(2), m.group(3)
             trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
+        if (m := DISCARD_ATTACH.search(text)) and (plan := self.discard_attach_plan(a, m)):
+            with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
+                for e, pk in plan:
+                    t.attach(e, pk)
         for pattern, where in ((KNOCK_OFF, "discard"), (PILFER, "deck")):
             if (m := pattern.search(text)) and t.zone(d.owner, "hand") and (not m.group(1) or t.flip(atk.get("name", ""))):
                 hand = t.zone(d.owner, "hand")
@@ -629,6 +641,37 @@ class Match:
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
+
+    def discard_attach_plan(self, a, m):
+        """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m`, `a` attacking: each
+        card where it brings an attack closest, one Pokémon only for \"1 of your\", one each for \"each of\"."""
+        t, p = self.t, a.owner
+        sym = m.group(5) or TYPE_SYMBOL.get(m.group(6) or "")
+        basic = bool(sym or m.group(6)) or "asic" in m.group(4)     # "a Fire Energy card": a basic one
+        pool = [x for x in t.zone(p, "discard") if self.raw(x).get("category") == "Energy"
+                and (not basic or trainers.is_basic_energy(self.raw(x))) and (not sym or sym in energy_provides(self.raw(x)))]
+        where, bench = m.group(7), list(t.zone(p, "bench"))
+        onto = [a] if where == "this Pokémon" else bench if "Benched" in where else t.zone(p, "active") + bench
+        extra = {}     # what the plan has put on each so far
+
+        def gain(e, pk):
+            have, add = extra.get(pk.uid, []), [energy_provides(self.raw(e))]
+            before, after = self.best_attack_need(pk, have), self.best_attack_need(pk, have + add)
+            return before[0] - after[0], after[1], pk is a
+
+        plan = []
+        each = where.startswith("each")
+        for i in range(len(bench) if each else int(m.group(2) or m.group(3) or 1)):
+            cands = [bench[i]] if each else onto
+            if not pool or not cands:
+                break
+            e, pk = max(((e, pk) for e in pool for pk in cands), key=lambda c: gain(*c))
+            plan.append((e, pk))
+            pool.remove(e)
+            extra.setdefault(pk.uid, []).append(energy_provides(self.raw(e)))
+            if where.startswith("1 of"):
+                onto = [pk]
+        return plan
 
     def take_from_hand(self, p, cards, where):
         """`cards` from `p`'s hand, shown, to their discard pile or shuffled into their deck."""
