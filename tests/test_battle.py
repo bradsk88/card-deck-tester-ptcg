@@ -1275,3 +1275,88 @@ def test_voltaic_chain_counts_lightning_energy_on_all_your_ionos_pokemon():
     t.move(o, "bench"); t.move(p2, "bench"); t.attach(e1, o); t.attach(e2, p2)
     assert effect_played(atk)
     assert mt.damage(a, d, atk, 2, lambda: False) == 20 + 20 * 2      # a's {L} and Wattrel's; not Pikachu's, not the Fire
+
+
+def ab_mon(name, ab_name, text, hp=110):
+    return {**mon(name, hp), "id": f"t-{name}", "abilities": [{"type": "Ability", "name": ab_name, "effect": text}]}
+
+
+def ab_opt(mt, x):
+    return next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{x.uid}:0")
+
+
+def test_roaring_resolve_puts_damage_on_itself_first_and_not_when_that_knocks_it_out():
+    """A self-damage cost ('put N damage counters on this Pokémon. If you do, ...': Roaring Resolve, Scar Charge, Zooming Draw)."""
+    rr = ab_mon("Arcanine", "Roaring Resolve", "Once during your turn (before your attack), you may put 2 damage counters on this Pokémon. "
+                "If you do, search your deck for up to 2 Fire Energy cards and attach them to this Pokémon. Then, shuffle your deck.", hp=60)
+    t, mt, a, d = table_with(rr, mon("Big", 300), deck=[FIRE, energy("Fire"), mon("Filler")])
+    assert "off" not in ab_opt(mt, a)
+    trainers.use_ability(mt, 0, a, 0)
+    assert a.marks == 20 and [mt.name(x) for x in a.attached] == ["Fire Energy", "Fire Energy"]
+    t.turn += 2
+    t.mark(a, 40)
+    assert ab_opt(mt, a)["off"] == "The damage counters would Knock it Out"
+
+
+def test_an_ability_condition_on_where_the_pokemon_is():
+    """'if this Pokémon is in the Active Spot' / 'on your Bench' / 'is your Active Pokémon' before 'you may'."""
+    ff = ab_mon("Runner", "Fleet-Footed", "Once during your turn, if this Pokémon is in the Active Spot, you may draw a card.")
+    sr = ab_mon("Sunny", "Sunrise", "Once during your turn, if this Pokémon is on your Bench, you may use this Ability. Search your deck "
+                "for up to 2 Basic Metal Energy cards and attach them to this Pokémon. Then, shuffle your deck.")
+    t, mt, a, d = table_with(ff, mon("Big", 300), deck=[sr, energy("Metal"), mon("F1"), mon("F2")])
+    assert "off" not in ab_opt(mt, a)
+    b = next(x for x in t.zone(0, "deck") if mt.name(x) == "Sunny")
+    t.move(b, "bench")
+    assert ab_opt(mt, b)["label"] == "Use Sunrise" and "off" not in ab_opt(mt, b)
+    t.move(a, "bench"); t.move(b, "active")
+    assert ab_opt(mt, a)["off"] == "Only while it's in the Active Spot" and ab_opt(mt, b)["off"] == "Only while it's on your Bench"
+
+
+def test_frilled_generator_only_in_a_turn_you_played_canari():
+    canari = trainer("Canari", "Supporter", "Draw 2 cards.")
+    fg = ab_mon("Iono's Bellibolt", "Frilled Generator", "Once during your turn, if you played Canari from your hand this turn, you may use "
+                "this Ability. Search your deck for up to 2 Basic {L} Energy cards and attach them to this Pokémon. Then, shuffle your deck.")
+    t, mt, a, d = table_with(fg, mon("Big", 300), deck=[canari, mon("F1"), mon("F2"), mon("F3"), energy("Lightning")])
+    assert ab_opt(mt, a)["off"] == "Only in a turn you played Canari from your hand"
+    c = next(x for x in t.zone(0, "deck") if mt.name(x) == "Canari")
+    t.move(c, "hand")
+    trainers.play(mt, 0, c)
+    assert "off" not in ab_opt(mt, a)
+    t.turn += 2
+    assert ab_opt(mt, a)["off"] == "Only in a turn you played Canari from your hand"
+
+
+def test_fermented_juice_heals_1_of_your_pokemon_a_person_picks():
+    """'Heal N damage from 1 of your Pokémon' (Fermented Juice; Potion's wording too), after its {G} Energy condition."""
+    from card_deck_tester.battle import Pending
+    fj = ab_mon("Shiinotic", "Fermented Juice", "Once during your turn, if this Pokémon has any {G} Energy attached, you may use this "
+                "Ability. Heal 30 damage from 1 of your Pokémon.")
+    t, mt, a, d = table_with(fj, mon("Big", 300), mine=[energy("Grass")], deck=[mon("Hurt")])
+    assert ab_opt(mt, a)["off"] == "None of your Pokémon has damage counters"
+    h, = t.zone(0, "deck")
+    t.move(h, "bench")
+    t.mark(h, 20); t.mark(a, 50)
+    trainers.use_ability(mt, 0, a, 0)
+    assert a.marks == 20 and h.marks == 20          # the AI heals the most it can: 30 off the Active
+    t2, mt2, a2, d2 = table_with(fj, mon("Big", 300), mine=[energy("Grass")], deck=[mon("Hurt")])
+    h2, = t2.zone(0, "deck")
+    t2.move(h2, "bench"); t2.mark(h2, 20); t2.mark(a2, 50)
+    t2.humans = {0}
+    with pytest.raises(Pending):
+        trainers.use_ability(mt2, 0, a2, 0)
+    assert t2.pending["prompt"] == "Choose your Pokémon to heal"
+
+
+def test_potion_and_healing_leaves_heal():
+    potion = trainer("Potion", "Item", "Heal 30 damage from 1 of your Pokémon.")
+    hl = ab_mon("Leafy", "Healing Leaves", "Once during your turn, you may heal 20 damage from your Active Pokémon.")
+    t, mt, a, d = table_with(hl, mon("Big", 300), deck=[potion])
+    assert trainers.plan(potion) and not trainers.playable(mt, 0, t.zone(0, "deck")[0])
+    assert ab_opt(mt, a)["off"] == "Your Active Pokémon has no damage counters"
+    t.mark(a, 40)
+    trainers.use_ability(mt, 0, a, 0)
+    assert a.marks == 20
+    p, = t.zone(0, "deck")
+    t.move(p, "hand")
+    trainers.play(mt, 0, p)
+    assert a.marks == 0

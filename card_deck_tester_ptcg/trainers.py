@@ -144,7 +144,7 @@ def draw(mt, p, n):
 
 
 def do_draw(mt, p, m, card):
-    draw(mt, p, int(m.group(1)))
+    draw(mt, p, num(m.group(1)))
 
 
 def do_more(mt, p, m, card):
@@ -538,6 +538,76 @@ def do_last(mt, p, m, card):
     pass
 
 
+def num(s):
+    """'a'/'an' -> 1, else the number."""
+    return 1 if s in ("a", "an") else int(s)
+
+
+HEAL_WHO = r"(1 of your Pokémon|your Active Pokémon|this Pokémon|each of your Pokémon)"
+
+
+def heal_damaged(mt, p, m, card):
+    """The Pokémon a heal piece may heal that have damage on them."""
+    t, who = mt.t, m.group(2)
+    cands = [card] if who == "this Pokémon" else t.zone(p, "active") if who == "your Active Pokémon" else t.zone(p, "active") + t.zone(p, "bench")
+    return [y for y in cands if y.marks > 0]
+
+
+def heal_worth(mt, p, m, card):
+    n, ds = int(m.group(1)), heal_damaged(mt, p, m, card)
+    if not ds:
+        return None
+    healed = [min(n, y.marks) for y in ds]
+    return (sum(healed) if m.group(2) == "each of your Pokémon" else max(healed)) / 30
+
+
+def do_heal(mt, p, m, card):
+    """'Heal N damage from 1 of your Pokémon' (Fermented Juice, Potion), your Active, this Pokémon or each of yours."""
+    t, n, ds = mt.t, int(m.group(1)), heal_damaged(mt, p, m, card)
+    if m.group(2) == "1 of your Pokémon" and ds:
+        ds = [pick_in_play(mt, p, ds, "Choose your Pokémon to heal", "Heal", max(ds, key=lambda y: (min(n, y.marks), y.zone == "active")))]
+    for y in ds:
+        with t.step(f"{t.names[p]} heals {min(n, y.marks)} damage from {mt.name(y)}.", p):
+            t.mark(y, max(0, y.marks - n))
+
+
+def self_damage_can(mt, p, m, card):
+    return card.marks + 10 * num(m.group(1)) < mt.hp(card)
+
+
+def do_self_damage(mt, p, m, card):
+    """'put N damage counters on this Pokémon. If you do, ...' (Roaring Resolve, Scar Charge, Zooming Draw): a cost, paid
+    first; not when it would Knock this Pokémon Out."""
+    t, n = mt.t, num(m.group(1))
+    with t.step(f"{t.names[p]} puts {mt.plural(n, 'damage counter')} on {mt.name(card)}.", p):
+        t.mark(card, card.marks + 10 * n)
+
+
+def played_this_turn(mt, p, m, card):
+    return (p, m.group(1)) in getattr(mt, "played_now", {}).get(mt.t.turn, set())
+
+
+def have_in_play(mt, p, m, card):
+    names = {mt.name(y) for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")}
+    return all(n in names for n in m.group(1).split(" and "))
+
+
+# An Ability's condition ("Once during your turn, if <it>, you may ..."), read as a sentence of its own: (pattern, the
+# rule's test, why it's greyed). Nothing to do when used; ability_plan turns the condition into the sentence.
+CONDS = [
+    (r"This Pokémon is on your Bench\.", lambda mt, p, m, c: c.zone == "bench", lambda m: "Only while it's on your Bench"),
+    (r"This Pokémon is in the Active Spot\.", lambda mt, p, m, c: c.zone == "active", lambda m: "Only while it's in the Active Spot"),
+    (r"You played (.+?) from your hand this turn\.", played_this_turn, lambda m: f"Only in a turn you played {m.group(1)} from your hand"),
+    (r"You have ([A-Z][^,{]*?) in play\.", have_in_play, lambda m: f"Needs {m.group(1)} in play"),
+    (r"A Stadium is in play\.", lambda mt, p, m, c: mt.stadium() is not None, lambda m: "Needs a Stadium in play"),
+    (r"You have no cards in your hand\.", lambda mt, p, m, c: not [x for x in mt.t.zone(p, "hand") if x is not c],
+     lambda m: "Only when you have no cards in your hand"),
+    (r"Your opponent has (\d+) or fewer Prize cards remaining\.", lambda mt, p, m, c: len(mt.t.zone(1 - p, "prizes")) <= int(m.group(1)),
+     lambda m: f"Only when your opponent has {m.group(1)} or fewer Prize cards left"),
+]
+CONDS = [(pat, test, why, (lambda: lambda mt, p, m, card: None)()) for pat, test, why in CONDS]     # a do of its own each, for CAN
+
+
 SEARCH = r"Search your deck for (up to (\d+)|a|an) (.+?)"
 EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You can (?:use|play) this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
@@ -549,7 +619,11 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"This Pokémon has any \{{([{SYMBOLS}])\}} Energy attached\.", lambda mt, p, m, c: 0.0 if has_energy(mt, c, m.group(1)) else None,
      do_need_energy, False),                   # an Ability's "if this Pokémon has any {D} Energy attached"
     (r"Move up to (\d+) damage counters from 1 of your Pokémon to 1 of your opponent's Pokémon\.", mover_worth, do_mover, False),
-    (r"Draw (\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, int(m.group(1)), hand_left(mt, p, c)), do_draw, False),
+    (r"Put (\d+|a) damage counters? on this Pokémon\.", lambda mt, p, m, c: -num(m.group(1)) / 4 if self_damage_can(mt, p, m, c) else None,
+     do_self_damage, False),                   # an Ability's "put N damage counters on this Pokémon. If you do, ..."
+    *[(pat, lambda mt, p, m, c, test=test: 0.0 if test(mt, p, m, c) else None, do, False) for pat, test, _, do in CONDS],
+    (rf"Heal (\d+) damage from {HEAL_WHO}\.", heal_worth, do_heal, False),
+    (r"Draw (a|\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, num(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
     (r"Discard your hand and draw (\d+) cards\.",
      lambda mt, p, m, c: less(draw_worth(mt, p, int(m.group(1)), 0), sum(need(mt, p, x) for x in mt.t.zone(p, "hand") if x is not c) / 4),
@@ -618,18 +692,27 @@ def plan(raw):
 
 
 ONCE = re.compile(r"(You must discard .+? in order to use this Ability\. )?Once during your turn(?: \(before your attack\))?, "
-                  r"(?:if this Pokémon has any (\{\w\}) Energy attached, )?you may (\w)(.*)", re.S)
+                  r"(?:if ([^,]+), )?you may (?:use this Ability\. )?(\w)(.*)", re.S)
+SAME_COND = [(r"^this Pokémon is your Active Pokémon$", "this Pokémon is in the Active Spot"),
+             (r"^(?:you have )?a Stadium (?:is )?in play$", "a Stadium is in play")]
+SELF_DAMAGE = re.compile(r"^(Put (?:\d+|a) damage counters? on this Pokémon\.) If you do, (\w)")
 
 
 def ability_plan(raw, i):
     """The plan (as `plan`) of the `i`th Ability on Pokémon `raw` when it is one a player uses ("Once during your turn,
-    you may ...") and the rest is Trainer wording this app plays (Tandem Unit, Miraidon ex sv01-081); else None."""
+    [if <a condition CONDS reads>,] you may ...") and the rest is Trainer wording this app plays (Tandem Unit, Miraidon ex
+    sv01-081); else None. A condition is read as a sentence before the rest, a "put N damage counters on this Pokémon.
+    If you do," as a cost."""
     ab = (raw.get("abilities") or [])[i]
     m = ONCE.fullmatch((ab.get("effect") or "").strip())
     if not m:
         return None
-    need = f"This Pokémon has any {m.group(2)} Energy attached. " if m.group(2) else ""
-    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + m.group(3).upper() + m.group(4)})
+    cond = m.group(2) or ""
+    for pat, to in SAME_COND:
+        cond = re.sub(pat, to, cond)
+    need = cond[:1].upper() + cond[1:] + ". " if cond else ""
+    body = SELF_DAMAGE.sub(lambda k: f"{k.group(1)} {k.group(2).upper()}", m.group(3).upper() + m.group(4))
+    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + body})
 
 
 def worth(mt, p, card, pl=None):
@@ -652,13 +735,17 @@ CHOSEN_FOR_YOU = {}
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
 CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
-       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_gust: gust_can, do_generator: generator_can, do_last: last_can}
+       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_self_damage: self_damage_can,
+       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
 CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon",
-           do_last: lambda m: "Only when it's the last card in your hand",
+           do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
+           do_heal: lambda m: {"this Pokémon": "This Pokémon has", "your Active Pokémon": "Your Active Pokémon has"}.get(m.group(2), "None of your Pokémon has")
+                              + (" no damage counters" if m.group(2) in ("this Pokémon", "your Active Pokémon") else " damage counters"),
+           **{do: why for _, _, why, do in CONDS},
            do_generator: lambda m: f"No Benched {next((k for k, v in TYPE_SYMBOL.items() if v == m.group(3)), m.group(3))} Pokémon"}
 
 
@@ -696,6 +783,7 @@ def play(mt, p, card):
         t.move(card, "discard")
         t.played(card)
         t.reveal(card)
+    mt.__dict__.setdefault("played_now", {}).setdefault(t.turn, set()).add((p, mt.name(card)))     # "if you played X this turn"
     for (_, _, do, _), m in plan(mt.raw(card)):
         do(mt, p, m, card)
 
