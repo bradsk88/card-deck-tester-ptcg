@@ -361,6 +361,8 @@ class Match:
                 t.move(x, "bench")
                 t.played(x)
                 x.state["in"] = t.turn
+                if t.turn:     # not at setup, where both sides' cards go down unseen
+                    t.reveal(x)
 
     def evolve(self, p):
         t = self.t
@@ -377,6 +379,7 @@ class Match:
                         t.stack(evo, pk)
                         t.played(evo)
                         evo.state["in"] = t.turn
+                        t.reveal(evo)
                     changed = True
                     break
 
@@ -451,10 +454,12 @@ class Match:
         n = len(self.energies(a))
         if why := self.does_nothing(a, atk):
             with t.step(f"{self.name(a)} uses {atk.get('name')}, which does nothing: {why}.", p):
+                t.reveal(a, atk.get("name", ""))
                 t.hit(a, d)
                 self.after_effects(a, atk)
             return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
+            t.reveal(a, atk.get("name", ""))
             t.hit(a, d)
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: t.flip(atk.get("name", ""))), a, d)
             note = "" if effect_played(atk) else " (its other effect isn't played yet)"
