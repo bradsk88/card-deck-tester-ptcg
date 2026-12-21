@@ -1076,3 +1076,14 @@ def test_cassiopeia_only_as_the_last_card_in_hand_takes_any_2_cards():
     assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is not None
     trainers.play(mt, 0, t.zone(0, "hand")[0])
     assert len(t.zone(0, "hand")) == 2
+
+
+def test_an_ability_is_greyed_with_a_report_missing_ability_link():
+    """Abilities aren't played yet (dev, 2026-12-21): each Pokémon's, in hand or in play, shows greyed with a link."""
+    flyer = {**mon("Hawlucha"), "id": "t-haw", "abilities": [{"type": "Ability", "name": "Flying Entry",
+                                                             "effect": "When you play this Pokémon from your hand onto your Bench, ..."}]}
+    t, mt, a, d = table_with(flyer, mon("Big", 300))
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("ability:"))
+    assert o["label"] == "Ability: Flying Entry" and o["off"] == "This app can't play Abilities yet" and o["uids"] == [a.uid]
+    assert o["report_label"] == "Report missing ability"
+    assert "title=Battles%3A%20play%20the%20Ability%20Flying%20Entry%20%28Hawlucha%20%28t-haw%29%29" in o["report"]

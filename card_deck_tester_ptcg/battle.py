@@ -184,15 +184,19 @@ def attack_damage(attack, energy_count, flip):
 
 
 CANT_PLAY = "This app can't play this card yet"
+ABILITY_OFF = "This app can't play Abilities yet"
 REPORT = "https://github.com/bradsk88/card-deck-tester-ptcg/issues/new"
 
 
-def report_url(raw, what, text, chosen=None):
+def report_url(raw, what, text, chosen=None, ability=False):
     """A new issue on this plugin, filled in with the card and the text battles can't play yet; with `chosen` (what a
-    played card still chooses for the person), asking for that choice to be theirs."""
+    played card still chooses for the person), asking for that choice to be theirs; `ability`: `what` is an Ability."""
     name = f"{raw.get('name')} ({raw.get('id')})"
     full = name if what == raw.get("name") else f"{what} ({name})"     # a Trainer's move is the card itself
-    if chosen:
+    if ability:
+        body = f"Card: {name}\nAbility: {what}\nText battles don't play yet:\n> {text or '(no text)'}\n"
+        title = f"Battles: play the Ability {full}"
+    elif chosen:
         body = f"Card: {name}\nWhat: {what}\n{chosen}, instead of being asked:\n> {text or '(no text)'}\n"
         title = f"Battles: let me choose in {full}"
     else:
@@ -1086,6 +1090,12 @@ class Match:
                 add(f"stadium:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", **unsupported(not known, raw))
             elif raw.get("trainerType"):
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], CANT_PLAY, **unsupported(True, raw))
+        for x in hand + in_play:     # Abilities aren't played yet: each shows greyed, with a link asking for it
+            if not self.is_pokemon(x):
+                continue
+            for i, ab in enumerate(self.raw(x).get("abilities") or []):
+                add(f"ability:{x.uid}:{i}", f"{ab.get('type') or 'Ability'}: {ab.get('name')}", [x], ABILITY_OFF, short=ab.get("name"),
+                    report=report_url(self.raw(x), ab.get("name"), ab.get("effect"), ability=True), report_label="Report missing ability")
         here = self.stadium()
         if here and trainers.stadium_kind(self.raw(here)) == "topdeck" and hand:
             add("topdeck", "Put a card from your hand on top of your deck", [here],
