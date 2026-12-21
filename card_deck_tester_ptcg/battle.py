@@ -24,8 +24,8 @@ from .turns import can_pay
 ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
          BattleZone("discard", "Discard pile", "pile", area="right", line=1),
          BattleZone("prizes", "Prize cards", "spread", hidden=True, area="left", line=0),
-         BattleZone("active", "Active", "slot", line=0),
-         BattleZone("bench", "Bench", "row", line=0, size=5),     # beside the Active Pokémon
+         BattleZone("active", "Active", "slot", tall=True),     # big, beside the Bench and hand
+         BattleZone("bench", "Bench", "row", line=0, size=5),
          BattleZone("hand", "Hand", "hand", line=1)]
 BENCH_SIZE = 5
 PRIZES = 6
@@ -241,7 +241,7 @@ class Match:
         for p in players:
             basics = sorted((x for x in t.zone(p, "hand") if self.is_basic(x)), key=self.setup_rank)
             pick = t.choose(p, "Choose your Active Pokémon", [
-                {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "uids": [x.uid]} for x in basics])
+                {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "short": "Make Active", "uids": [x.uid]} for x in basics])
             first_up = t.pieces[int(pick.split(":")[1])] if pick else basics[0]
             with t.step(f"{t.names[p]} puts {self.name(first_up)} in the Active Spot.", p):
                 t.move(first_up, "active")
@@ -478,7 +478,7 @@ class Match:
             return True
         nxt = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
         pick = t.choose(o, "Choose your new Active Pokémon", [
-            {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "uids": [x.uid]} for x in bench])
+            {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "short": "Make Active", "uids": [x.uid]} for x in bench])
         if pick:
             nxt = t.pieces[int(pick.split(":")[1])]
         with t.step(f"{t.names[o]} sends out {self.name(nxt)}.", o):
@@ -492,7 +492,7 @@ class Match:
         t = self.t
         while True:
             room = BENCH_SIZE - len(t.zone(p, "bench"))
-            opts = [{"id": f"bench:{x.uid}", "label": f"Bench {self.name(x)}", "uids": [x.uid],
+            opts = [{"id": f"bench:{x.uid}", "label": f"Bench {self.name(x)}", "short": "Bench", "uids": [x.uid],
                      **({"off": "Your Bench is full"} if room <= 0 else {})} for x in basics]
             pick = t.choose(p, "Put Basic Pokémon on your Bench", opts + [{"id": "done", "label": "Done", "uids": []}])
             if pick == "done":
@@ -517,18 +517,19 @@ class Match:
         for x in hand:
             raw = self.raw(x)
             if self.is_basic(x):
-                add(f"bench:{x.uid}", f"Bench {self.name(x)}", [x], None if room > 0 else "Your Bench is full")
+                add(f"bench:{x.uid}", f"Bench {self.name(x)}", [x], None if room > 0 else "Your Bench is full", short="Bench")
             elif self.is_pokemon(x):
                 for pk in in_play:
                     if raw.get("evolveFrom") != self.name(pk):
                         continue
                     off = ("No evolving on either player's first turn" if t.turn <= 2 else
                            f"{self.name(pk)} came into play this turn" if pk.state.get("in", 0) >= t.turn else None)
-                    add(f"evolve:{x.uid}:{pk.uid}", f"Evolve {self.name(pk)} into {self.name(x)}", [x, pk], off, group="Evolve")
+                    add(f"evolve:{x.uid}:{pk.uid}", f"Evolve {self.name(pk)} into {self.name(x)}", [x, pk], off, group="Evolve",
+                        short=f"Evolve {self.name(pk)}")
             elif raw.get("category") == "Energy":
                 for pk in in_play:
                     add(f"energy:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk],
-                        "You already attached Energy this turn" if energy_done else None, group="Attach to")
+                        "You already attached Energy this turn" if energy_done else None, group="Attach to", short=f"Attach to {self.name(pk)}")
             elif raw.get("trainerType") == "Tool":
                 known = trainers.plan(raw)
                 kinds = {kind for (_, kind), _ in known or []}
@@ -536,14 +537,15 @@ class Match:
                     off = ("Not played yet" if not known else
                            f"{self.name(pk)} already has a Tool" if any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached) else
                            "Only goes on a Basic Pokémon" if "hp" in kinds and not self.is_basic(pk) else None)
-                    add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off, group="Attach to")
+                    add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off, group="Attach to",
+                        short=f"Attach to {self.name(pk)}")
             elif raw.get("trainerType") in ("Item", "Supporter"):
                 supporter = raw["trainerType"] == "Supporter"
                 off = ("Not played yet" if not trainers.plan(raw) else
                        "No Supporter on the first turn" if supporter and t.turn == 1 else
                        "You already played a Supporter this turn" if supporter and self.supporter_turn == t.turn else
                        "Can't be played now" if trainers.worth(self, p, x) is None else None)
-                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, note="Its choices are made for you for now")
+                add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, note="Its choices are made for you for now", short="Play")
             elif raw.get("trainerType"):
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], "Not played yet")
         if active:
