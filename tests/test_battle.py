@@ -688,6 +688,33 @@ def test_lead_puts_a_supporter_from_the_deck_into_the_hand():
     assert not effect_played(table_with(melony, mon("Big", 300))[1].attacks(table_with(melony, mon("Big", 300))[2])[0])
 
 
+def test_a_person_picks_what_a_trainer_s_discard_cost_discards():
+    """Earthen Vessel (ptcg#11) and the other 'only if you discard N other cards' Trainers: a person picks each card to
+    discard, with no Done before all N; then its search asks as before. The AI keeps discarding what it needs least."""
+    from card_deck_tester.battle import Pending
+    vessel = trainer("Earthen Vessel", "Item", "You can use this card only if you discard another card from your hand.\n\nSearch your "
+                     "deck for up to 2 Basic Energy cards, reveal them, and put them into your hand. Then, shuffle your deck.")
+    assert trainers.auto_note(vessel) is None
+    def setup():
+        t, mt, a, d = table_with(EMBER, mon("Big", 300), deck=[vessel, NEST, RESEARCH, FIRE, FIRE])
+        for x in list(t.zone(0, "deck"))[:3]:
+            t.move(x, "hand")
+        return t, mt, {mt.name(x): x for x in t.zone(0, "hand")}
+    t, mt, h = setup()
+    t.humans, t.choices = {0}, []
+    with pytest.raises(Pending):
+        trainers.play(mt, 0, h["Earthen Vessel"])
+    assert t.pending["prompt"] == "Choose a card to discard for Earthen Vessel"
+    assert [o["label"] for o in t.pending["options"]] == ["Nest Ball", "Professor's Research"]     # no Done: it's a cost
+    t, mt, h = setup()
+    t.humans, t.choices = {0}, [f"take:{h['Professor' + chr(39) + 's Research'].uid}"]
+    t.choices.append(f"take:{next(x for x in t.zone(0, 'deck') if mt.name(x) == 'Fire Energy').uid}")
+    t.choices.append("done")
+    trainers.play(mt, 0, h["Earthen Vessel"])
+    assert sorted(mt.name(x) for x in t.zone(0, "hand")) == ["Fire Energy", "Nest Ball"]
+    assert "Professor's Research" in [mt.name(x) for x in t.zone(0, "discard")]
+
+
 def test_a_search_that_finds_nothing_shows_a_person_the_deck_and_an_ok():
     """Lead with no Supporter in the deck: the person sees their deck's cards, none to take, and OK; the AI just logs it."""
     from card_deck_tester.battle import Pending

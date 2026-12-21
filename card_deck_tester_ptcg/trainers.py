@@ -45,11 +45,12 @@ def none_found(kind):
     return kind, f"{'an' if kind[:1] in 'AEIOU' else 'a'} {kind}"
 
 
-def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None):
+def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None, exact=False):
     """Up to `n` of `cards` for `p` to take: a person picks them one at a time from pictures of them (one per card,
     not per copy or printing), Done stopping early; the AI takes `ai` (default: `pick`). A search that finds nothing
     (`cards` empty, `among` the cards it looked through, `kind` what it looked for, e.g. 'Supporter card') still
-    shows a person those cards, none of them one to take, and an OK: they learn it as they make the move."""
+    shows a person those cards, none of them one to take, and an OK: they learn it as they make the move. `exact`: all
+    `n` must be taken (a cost), so there's no Done."""
     t = mt.t
     if p not in t.humans:
         return pick(mt, p, cards, n) if ai is None else ai
@@ -67,9 +68,9 @@ def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None):
         firsts = {}
         for x in left:
             firsts.setdefault(mt.name(x), x)
-        k = f" ({len(got) + 1} of up to {n})" if n > 1 else ""
+        k = f" ({len(got) + 1} of {'' if exact else 'up to '}{n})" if n > 1 else ""
         opts = [{"id": f"take:{x.uid}", "label": mt.name(x), "uids": [x.uid], "pick": True} for x in firsts.values()]
-        c = t.choose(p, f"{prompt}{k}", opts + [{"id": "done", "label": "Done" if got else "Take none", "uids": []}])
+        c = t.choose(p, f"{prompt}{k}", opts + ([] if exact else [{"id": "done", "label": "Done" if got else "Take none", "uids": []}]))
         if c == "done":
             break
         x = t.pieces[int(c.split(":")[1])]
@@ -188,7 +189,10 @@ def cost_worth(mt, p, m, card):
 
 def do_cost(mt, p, m, card):
     t = mt.t
-    rest = sorted((x for x in t.zone(p, "hand") if x is not card), key=lambda x: need(mt, p, x))[:discard_cost(m)]
+    n = discard_cost(m)
+    hand = [x for x in t.zone(p, "hand") if x is not card]
+    rest = choose_cards(mt, p, hand, n, f"Choose {'a card' if n == 1 else 'the cards'} to discard for {mt.name(card)}",
+                        ai=sorted(hand, key=lambda x: need(mt, p, x))[:n], exact=True)
     with t.step(f"{t.names[p]} discards {', '.join(mt.name(x) for x in rest)}.", p):
         for x in rest:
             t.move(x, "discard")
@@ -453,7 +457,6 @@ def worth(mt, p, card):
 # The pieces whose choice is still made for a person by the AI's rule (the rest ask them, or have nothing to choose)
 CHOSEN_FOR_YOU = {do_switch: "The Benched Pokémon that comes in is chosen for you",
                   do_gust: "Which of their Benched Pokémon comes in is chosen for you",
-                  do_cost: "The cards you discard are chosen for you",
                   do_generator: "Which Pokémon gets each Energy is chosen for you"}
 
 
