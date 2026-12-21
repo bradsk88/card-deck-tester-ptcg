@@ -1145,3 +1145,28 @@ def test_flying_entry_puts_a_counter_on_2_benched_pokemon_as_it_is_benched():
     t, mt, xs = entry_table(ZIG_ENTRY, [(60, 50), (60, 0)])
     mt.bench_basics(0, list(t.zone(0, "hand")))
     assert xs[0].zone == "discard" and t.zone(1, "active") == [xs[1]]     # any of their Pokémon: the Active too
+
+
+TANDEM = {**mon("Miraidon ex", 220, types=("Lightning",)), "id": "t-mir-tandem", "abilities": [{"type": "Ability", "name": "Tandem Unit",
+          "effect": "Once during your turn, you may search your deck for up to 2 Basic {L} Pokémon and put them onto your Bench. "
+                    "Then, shuffle your deck."}]}
+
+
+def test_tandem_unit_is_used_once_a_turn_from_play():
+    """ptcg#15: Tandem Unit (Miraidon ex sv01-081): a once-a-turn Ability whose text is Trainer wording is played."""
+    from card_deck_tester.battle import Pending
+    zap, zap2, grass = mon("Zap", types=("Lightning",)), mon("Zap2", types=("Lightning",)), mon("Leaf", types=("Grass",))
+    t, mt, a, d = table_with(TANDEM, mon("Big", 300), deck=[zap, zap2, grass, mon("Zap3", stage="Stage 1", types=("Lightning",))])
+    t.humans = {0}
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert o["label"] == "Use Tandem Unit" and "off" not in o and "report" not in o
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert {o["label"] for o in t.pending["options"]} >= {"Zap", "Zap2"} and "Leaf" not in {o["label"] for o in t.pending["options"] if not o.get("off")}
+    t, mt, a, d = table_with(TANDEM, mon("Big", 300), deck=[zap, zap2, grass])
+    mt.use_abilities(0)                                       # the AI uses it
+    assert sorted(mt.name(x) for x in t.zone(0, "bench")) == ["Zap", "Zap2"]
+    assert next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")["off"] == \
+        "Miraidon ex already used Tandem Unit this turn"
+    mt.use_abilities(0)
+    assert len(t.zone(0, "bench")) == 2                       # once a turn

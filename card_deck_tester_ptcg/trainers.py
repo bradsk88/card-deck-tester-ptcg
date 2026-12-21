@@ -112,7 +112,8 @@ def kind_test(mt, kind):
     if m := re.fullmatch(rf"(?:([Bb]asic) )?(?:\{{([{SYMBOLS}])\}}|({'|'.join(TYPE_SYMBOL)})) (Pokémon|Energy)", kind):
         sym = m.group(2) or TYPE_SYMBOL[m.group(3)]
         if m.group(4) == "Pokémon":
-            return None if m.group(1) else lambda x: mt.is_pokemon(x) and sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []}
+            return lambda x: ((mt.is_basic(x) if m.group(1) else mt.is_pokemon(x))
+                              and sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []})
         return lambda x: is_basic_energy(mt.raw(x)) and sym in energy_provides(mt.raw(x))
     if kind == "basic Energy":
         return lambda x: is_basic_energy(mt.raw(x))
@@ -490,10 +491,23 @@ def plan(raw):
     return _plans[key]
 
 
-def worth(mt, p, card):
-    """What playing this Item or Supporter is worth now; None if it can't be played."""
+ONCE = re.compile(r"Once during your turn, you may (\w)(.*)", re.S)
+
+
+def ability_plan(raw, i):
+    """The plan (as `plan`) of the `i`th Ability on Pokémon `raw` when it is one a player uses ("Once during your turn,
+    you may ...") and the rest is Trainer wording this app plays (Tandem Unit, Miraidon ex sv01-081); else None."""
+    ab = (raw.get("abilities") or [])[i]
+    m = ONCE.fullmatch((ab.get("effect") or "").strip())
+    if not m:
+        return None
+    return plan({"id": f"{raw.get('id')}#ability{i}", "effect": m.group(1).upper() + m.group(2)})
+
+
+def worth(mt, p, card, pl=None):
+    """What playing this Item or Supporter (or using an Ability: its plan `pl`) is worth now; None if it can't be played."""
     total = 0.0
-    for (_, w, _, _), m in plan(mt.raw(card)) or [(None, None)]:
+    for (_, w, _, _), m in (pl or plan(mt.raw(card))) or [(None, None)]:
         if w is None:
             return None
         v = w(mt, p, m, card)
@@ -517,10 +531,10 @@ CAN_WHY = {do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lam
            do_generator: lambda m: f"No Benched {next((k for k, v in TYPE_SYMBOL.items() if v == m.group(3)), m.group(3))} Pokémon"}
 
 
-def why_not(mt, p, card):
-    """Why a person may not play this Item or Supporter now (the rule's check where CAN has one, else `worth`'s:
-    "Can't be played now"), or None if they may."""
-    for (_, w, do, _), m in plan(mt.raw(card)) or [(None, None)]:
+def why_not(mt, p, card, pl=None):
+    """Why a person may not play this Item or Supporter (or use an Ability: its plan `pl`) now (the rule's check where
+    CAN has one, else `worth`'s: "Can't be played now"), or None if they may."""
+    for (_, w, do, _), m in (pl or plan(mt.raw(card))) or [(None, None)]:
         if w is None:
             return "Can't be played now"
         if do in CAN:
@@ -553,6 +567,15 @@ def play(mt, p, card):
         t.reveal(card)
     for (_, _, do, _), m in plan(mt.raw(card)):
         do(mt, p, m, card)
+
+
+def use_ability(mt, p, piece, i):
+    """`piece` (in play) uses its `i`th Ability (see ability_plan)."""
+    t = mt.t
+    with t.step(f"{mt.name(piece)} uses {(mt.raw(piece).get('abilities') or [])[i].get('name')}.", p):
+        piece.state[f"ability{i}"] = t.turn
+    for (_, _, do, _), m in ability_plan(mt.raw(piece), i):
+        do(mt, p, m, piece)
 
 
 def tool_effects(mt, piece):

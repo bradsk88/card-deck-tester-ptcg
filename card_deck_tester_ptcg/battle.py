@@ -523,6 +523,7 @@ class Match:
             self.play_trainers(p, late=False)
             if t.winner is not None or self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)]):
                 return
+            self.use_abilities(p)
             if t.turn > 2:
                 self.evolve(p)
             self.attach_energy(p)
@@ -620,6 +621,16 @@ class Match:
                 if self.entry_counters(p, x):
                     return True
         return False
+
+    def use_abilities(self, p):
+        """The AI uses each once-a-turn Ability (trainers.ability_plan) of its Pokémon in play that is worth something."""
+        t = self.t
+        for x in t.zone(p, "active") + t.zone(p, "bench"):
+            for i, _ in enumerate(self.raw(x).get("abilities") or []):
+                pl = trainers.ability_plan(self.raw(x), i)
+                if pl and x.state.get(f"ability{i}") != t.turn and x.zone in ("active", "bench") and \
+                        (trainers.worth(self, p, x, pl) or 0) > 0:
+                    trainers.use_ability(self, p, x, i)
 
     def entry_counters(self, p, x):
         """`x`'s Ability as it is benched from the hand (ENTRY_COUNTERS): damage counters on the other side's Pokémon, as
@@ -1144,6 +1155,12 @@ class Match:
             for i, ab in enumerate(self.raw(x).get("abilities") or []):
                 if ENTRY_COUNTERS.search(ab.get("effect") or ""):     # played as it is benched
                     continue
+                if pl := trainers.ability_plan(self.raw(x), i):         # used once a turn, in play
+                    if x in in_play:
+                        add(f"ability:{x.uid}:{i}", f"Use {ab.get('name')}", [x],
+                            f"{self.name(x)} already used {ab.get('name')} this turn" if x.state.get(f"ability{i}") == t.turn else
+                            trainers.why_not(self, p, x, pl), short=f"Use {ab.get('name')}")
+                    continue
                 add(f"ability:{x.uid}:{i}", f"{ab.get('type') or 'Ability'}: {ab.get('name')}", [x], ABILITY_OFF, short=ab.get("name"),
                     report=report_url(self.raw(x), ab.get("name"), ab.get("effect"), ability=True), report_label="Report missing ability")
         here = self.stadium()
@@ -1192,7 +1209,7 @@ class Match:
                 self.do_topdeck(p)
                 continue
             x = t.pieces[int(ids[0])]
-            pk = t.pieces[int(ids[1])] if len(ids) > 1 else None
+            pk = t.pieces[int(ids[1])] if len(ids) > 1 and kind != "ability" else None
             if kind == "bench":
                 if self.bench_basics(p, [x]):
                     return True
@@ -1208,6 +1225,8 @@ class Match:
                 energy_done = energy_done or kind == "energy"
             elif kind == "stadium":
                 self.play_stadium(p, x)
+            elif kind == "ability":
+                trainers.use_ability(self, p, x, int(ids[1]))
             elif kind == "trainer":
                 if self.raw(x).get("trainerType") == "Supporter":
                     self.supporter_turn = t.turn
