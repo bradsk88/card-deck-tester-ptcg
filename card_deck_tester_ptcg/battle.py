@@ -60,6 +60,11 @@ PROTECT = re.compile(rf"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?
 # the other side's next turn, some only on heads (or tails)
 PIN = re.compile(rf"(?:^\s*|(?<=\. ))(?:Flip a coin\. )?(?:If (?P<coin>heads|tails), )?(?:{NEXT_TURN}, (?:the Defending|that) Pokémon can['’]t retreat|"
                  r"(?:[Tt]he Defending|[Tt]hat) Pokémon can['’]t retreat (?:during|until the end of) your opponent['’]s next turn)\.")
+# Invite and Strike (Mawile sv05-112) and its siblings: the attack first brings 1 of the other side's Benched Pokémon
+# into the Active Spot (the attacker's side picks), some then doing N damage to it (group 1; nothing with no Bench)
+GUST_ATTACK = re.compile(r"(?:^\s*|(?<=\. ))Switch (?:in 1 of your opponent's Benched Pokémon to the Active Spot|1 of your opponent's Benched "
+                         r"Pokémon with (?:their|his or her|your opponent's) Active Pokémon|1 of your opponent's Benched Pokémon with the "
+                         r"Defending Pokémon)\.(?: This attack does (\d+) damage to the new Active Pokémon\.)?")
 TAILS_NOTHING = re.compile(r"Flip a coin\. If tails, this attack does nothing\.")
 # Cards from the opponent's hand, picked at random (or "without looking"): discarded (KNOCK_OFF) or shuffled into
 # their deck (PILFER), some only on heads; group 1 the coin, group 2 how many ("a", "1", "2")
@@ -137,7 +142,7 @@ PINNED = "Can't retreat"                           # tag on a Pokémon an attack
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "The Defending Pokémon
 # is now ...", "This Pokémon is now Asleep.", after a heads or not, one to three of them
-INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>[Tt]he Defending Pokémon|[Yy]our opponent['’]s Active "
+INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>[Tt]he Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
                      rf"Pokémon|[Tt]his Pokémon) is now {_COND}(?:(?:,| and)(?: is now)? {_COND})?(?:,? and(?: is now)? {_COND})?\.")
 # A stronger Poison, after the sentence that inflicts it (Tormenting Poison, Ariados me06-059; Poison Fang, Toxic, Triple Poison):
 # N damage counters at each Pokémon Checkup instead of 1; groups 1, 2, 4 the counters, 3 the damage (N0)
@@ -183,7 +188,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
-                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN,
+                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, GUST_ATTACK,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
@@ -194,8 +199,8 @@ def coins(s):
 def attack_damage(attack, energy_count, flip):
     """Damage before Weakness and Resistance, flipping coins with `flip()` (True = heads)."""
     m = re.match(r"\d+", str(attack.get("damage") or ""))
-    base = int(m.group()) if m else 0
     text = attack.get("effect") or ""
+    base = int(m.group()) if m else int(g.group(1)) if (g := GUST_ATTACK.search(text)) and g.group(1) else 0
     if m2 := re.search(r"Flip a coin until you get tails\. This attack does (\d+) (more )?damage for each heads", text):
         heads = 0
         while heads < 20 and flip():
@@ -901,6 +906,11 @@ class Match:
             return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             spot = t.reveal(a, atk.get("name", ""))
+            if g := GUST_ATTACK.search(atk.get("effect") or ""):
+                if t.zone(o, "bench"):
+                    d = self.attack_gust(p, a, atk, n)
+                else:                                   # no Bench: no new Active Pokémon to do the damage to, or Confuse
+                    atk = {**atk, "effect": ""}
             t.hit(a, d)
             if REVEAL_HAND.search(atk.get("effect") or ""):
                 hand = t.zone(o, "hand")
@@ -926,6 +936,19 @@ class Match:
         if a.zone == "active" and a.marks >= self.hp(a):     # e.g. the damage it does to itself
             return self.knock_out(o, a)
         return False
+
+    def attack_gust(self, p, a, atk, n):
+        """`a`'s attack brings 1 of the other side's Benched Pokémon into their Active Spot (GUST_ATTACK): a person picks,
+        the AI takes one the attack Knocks Out (most Prize cards first), else the one nearest a Knock Out. -> it."""
+        t, o = self.t, 1 - p
+        bench = t.zone(o, "bench")
+        def left(x):
+            return self.hp(x) - x.marks - self.adjusted(self.damage(a, x, atk, n, lambda: False), a, x)
+        ai = min(bench, key=lambda x: (left(x) > 0, -prize_value(self.raw(x)) if left(x) <= 0 else left(x)))
+        x = trainers.pick_in_play(self, p, bench, f"Choose the Pokémon to bring into {t.names[o]}'s Active Spot", "Bring in", ai)
+        with t.step(f"(bringing {self.name(x)} into {t.names[o]}'s Active Spot)"):
+            t.swap(t.zone(o, "active")[0], x)
+        return x
 
     def effects(self, a, d, atk, heads=None):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin

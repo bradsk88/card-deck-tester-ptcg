@@ -1511,3 +1511,37 @@ def test_salvatore_evolves_from_the_deck_even_a_pokemon_put_down_this_turn():
     assert trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"])) == []    # Wooloo came in this turn
     w.state["in"] = 1
     assert len(trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"]))) == 2
+
+
+def test_invite_and_strike_brings_one_in_then_hits_it():
+    """ptcg#24: Invite and Strike (Mawile sv05-112) and its siblings: 1 of their Benched Pokémon comes into the Active Spot
+    (you pick; the AI one it Knocks Out), then the attack's damage goes to it; with no Bench there's no new Active to hit."""
+    from card_deck_tester.battle import Pending
+    mawile = mon("Mawile", attacks=[("Invite and Strike", ["Colorless"], "", "Switch in 1 of your opponent's Benched Pokémon to the "
+                                     "Active Spot. This attack does 30 damage to the new Active Pokémon.")])
+    def table(bench, humans=()):
+        raws = {r["id"]: r for r in (mawile, FIRE, mon("Big", 300), *bench)}
+        card = lambda i: Card(i, raws[i]["name"], "pokemon")
+        t = Table(ZONES, [[card("Mawile"), card(FIRE["id"])], [card("Big"), *(card(b["id"]) for b in bench)]], ["A", "B"], 1)
+        a, e = t.zone(0, "deck")
+        t.move(a, "active")
+        t.attach(e, a)
+        d, *rest = t.zone(1, "deck")
+        t.move(d, "active")
+        for x in rest:
+            t.move(x, "bench")
+        t.turn, t.humans, t.choices = 3, set(humans), []
+        return t, Match(t, raws), a, d
+    assert effect_played(mawile["attacks"][0])
+    t, mt, a, d = table([mon("Tough", 200), mon("Weak ex", 30)])
+    mt.strike(0, mt.attacks(a)[0])
+    weak = next(x for x in t.pieces.values() if mt.name(x) == "Weak ex")
+    assert weak.zone == "discard" and d.marks == 0                # brought in and Knocked Out; Big untouched
+    t, mt, a, d = table([mon("Tough", 200), mon("Mid", 100)], humans=[0])
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose the Pokémon to bring into B's Active Spot"
+    t, mt, a, d = table([])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 0                                          # no Bench: no new Active Pokémon to do the damage to
+    assert effect_played({"effect": "Switch 1 of your opponent's Benched Pokémon with their Active Pokémon. The new Active Pokémon is now Confused."})
