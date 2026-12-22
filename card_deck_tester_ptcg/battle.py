@@ -167,6 +167,39 @@ IF_ACTIVE_IS = re.compile(rf"If your opponent['’]s Active Pokémon is (?:an? )
 # Cards from your deck into your hand (Lead, Zubat sv06.5-027), the way the Trainers that do it are played (trainers.do_hand):
 # group 1 how many (None: 1), group 2 the kind, one trainers.kind_test knows
 _TYPES = "|".join(SYMBOL_TYPE.values())
+
+# --- Always-on Abilities that change damage taken or HP: (pattern, scope, when) -------------------------------------
+# scope "self": the Pokémon with the Ability; "all": each Pokémon on its side. when: "after"/"before" Weakness and
+# Resistance; a condition named in the text is a group: full (full HP), a/b (the attacker's types), active (the
+# Ability's Pokémon must be in the Active Spot).
+_T2 = r"(?:\{(?P<a>\w)\}|(?P<at>[A-Z][a-z]+)) or (?:\{(?P<b>\w)\}|(?P<bt>[A-Z][a-z]+))"
+_AFTER = r"(?: \(after applying Weakness and Resistance\))?"
+LESS_DAMAGE = [(re.compile(pat), scope, when) for pat, scope, when in [
+    (rf"(?:(?P<full>If this Pokémon has full HP, it)|This Pokémon) takes (?:(?P<n>\d+) less|[−-](?P<m>\d+)) damage from "
+     rf"(?:your opponent's )?attacks(?: from (?:your opponent's )?(?:{_T2} )?Pokémon)?{_AFTER}\.", "self", "after"),
+    (rf"Any damage done to this Pokémon by attacks(?: from your opponent's {_T2} Pokémon)? is reduced by (?P<n>\d+){_AFTER}\.", "self", "after"),
+    (rf"All of your Pokémon take (?P<n>\d+) less damage from attacks from your opponent's Pokémon{_AFTER}\.", "all", "after"),
+    (rf"As long as this Pokémon is (?P<active>your Active Pokémon|in the Active Spot), all of your Pokémon take (?P<n>\d+) less damage "
+     rf"from your opponent's attacks{_AFTER}\.", "all", "after"),
+    (r"As long as this Pokémon is (?P<active>your Active Pokémon|in the Active Spot), (?:attacks used by your opponent's Active Pokémon do|"
+     r"your opponent's Active Pokémon's attacks do) (?P<n>\d+) less damage \(before applying Weakness and Resistance\)\.", "all", "before"),
+]]
+MORE_HP = [(re.compile(pat), scope) for pat, scope in [
+    (r"If this Pokémon has any Special Energy attached(?: to it)?, it gets \+(?P<n>\d+) HP\.", "self"),
+    (rf"This Pokémon gets \+(?P<n>\d+) HP for each {_TYPE} Energy attached to it\.", "self"),
+    (rf"If this Pokémon has (?P<k>\d+) or more {_TYPE} Energy attached(?: to it)?, it gets \+(?P<n>\d+) HP\.", "self"),
+    (rf"Each of your {_TYPE} Pokémon gets \+(?P<n>\d+) HP\.", "all"),
+]]
+
+
+def always_on(raw, i):
+    """Whether the `i`th Ability on `raw` is one LESS_DAMAGE or MORE_HP reads."""
+    eff = ability_text((raw.get("abilities") or [])[i])
+    return any(pat.fullmatch(eff) for pat, *_ in LESS_DAMAGE + MORE_HP)
+
+
+def ability_text(ab):
+    return re.sub(r"’", "'", (ab.get("effect") or "").strip())
 SEARCH_KIND = (rf"(?:Pokémon|Evolution Pokémon|Basic Pokémon|[Bb]asic Energy|Energy|Supporter|Item|Stadium|Pokémon Tool|Trainer|"
                rf"(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Pokémon|(?:[Bb]asic )?(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Energy)(?: cards?)?")
 HAND_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_KIND}), reveal (?:it|them), and put (?:it|them) into your hand\. "
@@ -250,7 +283,7 @@ def ability_played(raw, i):
     """Whether battles play the `i`th Ability on Pokémon `raw`: once a turn, as it is played from the hand, or always on
     (a Retreat Cost it takes away)."""
     eff = ((raw.get("abilities") or [])[i].get("effect") or "").strip()
-    return bool(ENTRY_COUNTERS.search(eff) or any(pat.fullmatch(eff) for pat, _, _ in FREE_RETREAT)
+    return bool(ENTRY_COUNTERS.search(eff) or any(pat.fullmatch(eff) for pat, _, _ in FREE_RETREAT) or always_on(raw, i)
                 or trainers.trigger_plan(raw, i) or trainers.ability_plan(raw, i))
 
 
@@ -430,7 +463,58 @@ class Match:
         return self.is_pokemon(piece) and self.raw(piece).get("stage") == "Basic"
 
     def hp(self, piece):
-        return int(self.raw(piece).get("hp") or 0) + trainers.tool_hp(self, piece)
+        return int(self.raw(piece).get("hp") or 0) + trainers.tool_hp(self, piece) + self.ability_hp(piece)
+
+    def side_abilities(self, piece):
+        """(Pokémon, Ability text) for each Ability on `piece`'s side in play that could reach it (its own and its side's)."""
+        side = next((q for q in (0, 1) if piece in self.t.zone(q, "active") + self.t.zone(q, "bench")), None)
+        mons = self.t.zone(side, "active") + self.t.zone(side, "bench") if side is not None else [piece]
+        for x in mons:
+            for ab in self.raw(x).get("abilities") or []:
+                yield x, ability_text(ab)
+
+    def has_type(self, piece, sym):
+        return sym in {TYPE_SYMBOL.get(y) for y in self.raw(piece).get("types") or []}
+
+    def ability_hp(self, piece):
+        """HP the always-on Abilities in play give `piece` (MORE_HP)."""
+        more = 0
+        for x, eff in self.side_abilities(piece):
+            for pat, scope in MORE_HP:
+                if not (m := pat.fullmatch(eff)) or scope == "self" and x is not piece:
+                    continue
+                n, typed = int(m.group("n")), [m.group(k) for k in range(1, m.re.groups + 1) if k not in m.re.groupindex.values()]
+                sym = typed and (typed[0] or TYPE_SYMBOL.get(typed[1] or "", "?"))
+                if "Special" in pat.pattern:
+                    more += n if any(self.raw(e).get("category") == "Energy" and not trainers.is_basic_energy(self.raw(e))
+                                     for e in piece.attached) else 0
+                elif "for each" in pat.pattern:
+                    more += n * sum(sym in e for e in self.energies(piece))
+                elif "or more" in pat.pattern:
+                    more += n if sum(sym in e for e in self.energies(piece)) >= int(m.group("k")) else 0
+                elif self.has_type(piece, sym):
+                    more += n
+        return more
+
+    def less_damage(self, attacker, defender, when):
+        """How much less damage `defender` takes from `attacker`'s attack (LESS_DAMAGE), `when` 'before' or 'after'
+        Weakness and Resistance."""
+        less = 0
+        for x, eff in self.side_abilities(defender):
+            for pat, scope, at in LESS_DAMAGE:
+                if at != when or not (m := pat.fullmatch(eff)) or scope == "self" and x is not defender:
+                    continue
+                g = m.groupdict()
+                if g.get("full") and defender.marks or g.get("active") and x.zone != "active":
+                    continue
+                if "a" in g and (g["a"] or g["at"]):
+                    syms = {g["a"] or TYPE_SYMBOL.get(g["at"], "?"), g["b"] or TYPE_SYMBOL.get(g["bt"], "?")}
+                    if not any(self.has_type(attacker, y) for y in syms):
+                        continue
+                if when == "before" and attacker.zone != "active":
+                    continue
+                less += int(g.get("n") or g.get("m"))
+        return less
 
     def free_retreat(self, piece):
         """The name of an Ability (FREE_RETREAT) that takes away `piece`'s Retreat Cost now, or None."""
@@ -493,7 +577,7 @@ class Match:
 
     def adjusted(self, damage, attacker, defender):
         types = set(self.raw(attacker).get("types") or [])
-        out = damage
+        out = max(0, damage - self.less_damage(attacker, defender, "before")) if damage else damage
         if damage and any(w.get("type") in types for w in self.raw(defender).get("weaknesses") or []):
             out *= 2
         if damage and any(r.get("type") in types for r in self.raw(defender).get("resistances") or []):
@@ -501,6 +585,8 @@ class Match:
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
         if out and guard and guard[0] == self.t.turn:
             out = 0 if guard[1] is None else max(0, out - guard[1])
+        if out:
+            out = max(0, out - self.less_damage(attacker, defender, "after"))
         return out
 
     def draw_count(self, p, m):

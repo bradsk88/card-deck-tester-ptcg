@@ -1619,3 +1619,39 @@ def test_battle_gaps_name_what_test_battles_leave_out():
     assert battle_gaps(PLAZA) == []                 # the AI plays and uses it (stadium_plan)
     weird = {"id": "t-wi", "name": "Weird Item", "category": "Trainer", "trainerType": "Item", "effect": "Sing a song."}
     assert [g["text"] for g in battle_gaps(weird)] == ["Not played in test battles"]
+
+
+def with_ability(m, text, name="Guard"):
+    return {**m, "abilities": [{"type": "Ability", "name": name, "effect": text}]}
+
+
+def test_always_on_abilities_take_less_damage_and_add_hp():
+    """Always-on Abilities (dev, 2026-12-21, item 3): the commonest unplayed wordings, damage reduction and +HP."""
+    from card_deck_tester_ptcg.battle import ability_played
+    shell = with_ability(mon("Shell", 100, types=("Grass",)), "This Pokémon takes 30 less damage from attacks (after applying Weakness and Resistance).")
+    t, mt, a, d = table_with(mon("Att", types=("Fire",)), shell)
+    assert ability_played(shell, 0) and mt.adjusted(100, a, d) == 70 and mt.adjusted(20, a, d) == 0
+    pocket = with_ability(mon("Pocket", 100), "This Pokémon takes −20 damage from attacks.")
+    t, mt, a, d = table_with(mon("Att"), pocket)
+    assert mt.adjusted(50, a, d) == 30
+    typed = with_ability(mon("Typed", 100), "This Pokémon takes −20 damage from attacks from {R} or {W} Pokémon.")
+    t, mt, a, d = table_with(mon("Att", types=("Grass",)), typed)
+    assert mt.adjusted(50, a, d) == 50                       # a Grass attacker: no less
+    t, mt, a, d = table_with(mon("Att", types=("Water",)), typed)
+    assert mt.adjusted(50, a, d) == 30
+    full = with_ability(mon("Full", 100), "If this Pokémon has full HP, it takes 50 less damage from attacks from your opponent's Pokémon (after applying Weakness and Resistance).")
+    t, mt, a, d = table_with(mon("Att"), full)
+    assert mt.adjusted(60, a, d) == 10
+    t.mark(d, 10)
+    assert mt.adjusted(60, a, d) == 60
+    front = with_ability(mon("Front", 100), "As long as this Pokémon is in the Active Spot, attacks used by your opponent's Active Pokémon do 20 less damage (before applying Weakness and Resistance).")
+    t, mt, a, d = table_with(mon("Att", types=("Fire",)), {**front, "weaknesses": [{"type": "Fire", "value": "×2"}]})
+    assert mt.adjusted(50, a, d) == 60                       # (50 - 20) x 2
+    big = with_ability(mon("Big", 100), "This Pokémon gets +20 HP for each {P} Energy attached to it.")
+    t, mt, a, d = table_with(big, mon("Def"), mine=[energy("Psychic"), energy("Psychic"), FIRE])
+    assert mt.hp(a) == 140 and ability_played(big, 0)
+    team = with_ability(mon("Leader", 60, types=("Grass",)), "Each of your {G} Pokémon gets +30 HP.")
+    t, mt, a, d = table_with(mon("Leaf", 70, types=("Grass",)), mon("Def"), deck=[team])
+    assert mt.hp(a) == 70
+    t.move(t.zone(0, "deck")[0], "bench")
+    assert mt.hp(a) == 100 and mt.hp(t.zone(0, "bench")[0]) == 90
