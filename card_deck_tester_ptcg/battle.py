@@ -619,28 +619,48 @@ class Match:
         return best or (99, 0)
 
     def adjusted(self, damage, attacker, defender):
+        """`damage` after reductions, Weakness, Resistance and guards; `self.why` says what changed it and `self.calc`
+        writes it as a sum for the attack's spotlight ("50×2", "40−10", "(50−10)×2"), None when nothing did."""
         types = set(self.raw(attacker).get("types") or [])
-        out = max(0, damage - self.less_damage(attacker, defender, "before")) if damage else damage
-        self.why = []                            # "Weakness ×2", "Resistance −30": said after the attack's damage
+        self.why, calc, ops = [], str(damage or 0), 0     # "Weakness ×2", "Resistance −30": said after the attack's damage
+        def less(n):
+            nonlocal calc, ops
+            if n:
+                calc, ops = f"{calc}−{n}", ops + 1
+        before = self.less_damage(attacker, defender, "before") if damage else 0
+        out = max(0, damage - before) if damage else damage
+        less(before)
         for w in (self.raw(defender).get("weaknesses") or []) if damage else []:
             if w.get("type") in types:
                 v = str(w.get("value") or "×2")
-                out = out + int(v.strip("+")) if v.startswith("+") else out * 2
+                if v.startswith("+"):
+                    out, calc = out + int(v.strip("+")), f"{calc}+{int(v.strip('+'))}"
+                else:
+                    out, calc = out * 2, f"({calc})×2" if ops else f"{calc}×2"
+                ops += 1
                 self.why.append(f"{w['type']} Weakness {v.replace('x', '×')}")
                 break
         for r in (self.raw(defender).get("resistances") or []) if damage else []:
             if r.get("type") in types:
                 v = abs(int(str(r.get("value") or "-30").replace("−", "-")))
                 out = max(0, out - v)
+                less(v)
                 self.why.append(f"{r['type']} Resistance −{v}")
                 break
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
         if out and guard and guard[0] == self.t.turn:
             out = 0 if guard[1] is None else max(0, out - guard[1])
+            if guard[1] is None:
+                ops = 0                          # no damage at all: no sum to show
+            else:
+                less(guard[1])
             self.why.append(f"{self.name(defender)}'s {defender.state.get('guard_by', 'last attack')}: "
                             + ("no damage" if guard[1] is None else f"−{guard[1]}"))
         if out:
-            out = max(0, out - self.less_damage(attacker, defender, "after"))
+            after = self.less_damage(attacker, defender, "after")
+            out = max(0, out - after)
+            less(after)
+        self.calc = calc if ops else None
         return out
 
     def draw_count(self, p, m):
@@ -1147,6 +1167,8 @@ class Match:
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
             if atk.get("damage"):
                 spot["n"] = dmg                         # after Weakness and Resistance, in a circle on its spotlight
+                if self.calc:
+                    spot["calc"] = self.calc            # shown as the sum first ("50×2"), then dmg
             note = "" if effect_played(atk) else " (only its damage: this app can't play the rest of this attack yet)"
             with t.step(f"for {dmg} damage{why}{note}."):
                 if dmg:

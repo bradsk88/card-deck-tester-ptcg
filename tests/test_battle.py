@@ -83,6 +83,21 @@ def test_weakness_doubles_damage():
     assert hits and all(l.endswith("for 60 damage (Fire Weakness ×2).") for l in hits)
 
 
+def test_spotlight_shows_weakness_and_resistance_as_a_sum():
+    t = game([EMBER] * 20 + [FIRE] * 20, [SPROUT] * 40)
+    spots = [o for s in t.steps for o in s["ops"] if o["op"] == "reveal" and o.get("label") == "Ember"]
+    assert spots and all(o["n"] == 60 and o["calc"] == "30×2" for o in spots)
+    tough = mon("Tough", 200, types=("Psychic",), attacks=[])
+    tough["resistances"] = [{"type": "Fire", "value": "-30"}]
+    t, mt, a, d = face_off(mon("Hot", attacks=[("Burn", ["Fire"], "40", None)]), tough)
+    assert mt.adjusted(40, a, d) == 10 and mt.calc == "40−30"
+    tough["weaknesses"] = [{"type": "Fire", "value": "×2"}]
+    assert mt.adjusted(40, a, d) == 50 and mt.calc == "40×2−30"
+    plain = mon("Plain", 200, types=("Psychic",), attacks=[])
+    t, mt, a, d = face_off(mon("Hot", attacks=[("Burn", ["Fire"], "40", None)]), plain)
+    assert mt.adjusted(40, a, d) == 40 and mt.calc is None
+
+
 def test_resistance_takes_its_value_off_and_says_so():
     tough = mon("Tough", 200, types=("Psychic",), attacks=[])
     tough["resistances"] = [{"type": "Fire", "value": "-30"}]
