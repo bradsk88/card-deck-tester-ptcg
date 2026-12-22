@@ -225,12 +225,16 @@ ABILITY_OFF = "This app can't play Abilities yet"
 REPORT = "https://github.com/bradsk88/card-deck-tester-ptcg/issues/new"
 
 
-def report_url(raw, what, text, chosen=None, ability=False):
+def report_url(raw, what, text, chosen=None, ability=False, wrong=False):
     """A new issue on this plugin, filled in with the card and the text battles can't play yet; with `chosen` (what a
-    played card still chooses for the person), asking for that choice to be theirs; `ability`: `what` is an Ability."""
+    played card still chooses for the person), asking for that choice to be theirs; `ability`: `what` is an Ability;
+    `wrong`: a played card that didn't do what it says."""
     name = f"{raw.get('name')} ({raw.get('id')})"
     full = name if what == raw.get("name") else f"{what} ({name})"     # a Trainer's move is the card itself
-    if ability:
+    if wrong:
+        body = f"Card: {name}\nIts text:\n> {text or '(no text)'}\nWhat happened instead:\n\n"
+        title = f"Battles: {full} didn't do what it says"
+    elif ability:
         body = f"Card: {name}\nAbility: {what}\nText battles don't play yet:\n> {text or '(no text)'}\n"
         title = f"Battles: play the Ability {full}"
     elif chosen:
@@ -283,6 +287,7 @@ class Match:
         self.t, self.raws = table, raws
         table.limit, table.limit_label = self.hp, "HP"     # shown beside the Active's damage, Tools included
         table.looks = dict(LOOKS)                          # guard_tag adds "−N damage"
+        table.card_report = self.played_report             # a Trainer in the discard: say it didn't do what it says
         self.supporter_turn = None
         self.stadium_turn = {}      # player: the turn they last played a Stadium (one a turn)
         self.topdeck_turn = {}      # player: the turn they last used a Stadium's put-a-card-back (once a turn)
@@ -321,6 +326,12 @@ class Match:
         return bool(self.fuzz) and self.t.rng.random() < self.fuzz
 
     # --- Card facts ---------------------------------------------------------------------
+
+    def played_report(self, card):
+        raw = self.raws.get(card.id) or {}
+        if raw.get("category") != "Trainer":
+            return None
+        return {"report": report_url(raw, raw.get("name"), raw.get("effect"), wrong=True), "report_label": "Report a wrong effect"}
 
     def raw(self, piece):
         return self.raws.get(piece.card.id) or {}

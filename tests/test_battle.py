@@ -1545,3 +1545,12 @@ def test_invite_and_strike_brings_one_in_then_hits_it():
     mt.strike(0, mt.attacks(a)[0])
     assert d.marks == 0                                          # no Bench: no new Active Pokémon to do the damage to
     assert effect_played({"effect": "Switch 1 of your opponent's Benched Pokémon with their Active Pokémon. The new Active Pokémon is now Confused."})
+
+
+def test_a_played_trainer_carries_a_link_to_say_it_did_the_wrong_thing():
+    t = game([EMBER] * 20 + [FIRE] * 10 + [NEST] * 10, [EMBER] * 30 + [FIRE] * 10)
+    cards = t.to_dict()["cards"]
+    assert cards["Nest Ball"]["report_label"] == "Report a wrong effect"
+    report = cards["Nest Ball"]["report"]
+    assert report.startswith("https://github.com/bradsk88/card-deck-tester-ptcg/issues/new?") and "didn%27t%20do%20what%20it%20says" in report
+    assert "report" not in cards["Embling"] and "report" not in cards["Fire Energy"]     # Trainers only
