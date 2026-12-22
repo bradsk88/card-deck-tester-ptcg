@@ -11,6 +11,7 @@ class PokemonTCG(Game):
     key = "ptcg"
     label = "Pokémon TCG"
     cardhub_game = "pokemon"
+    cardhub_id_field = "tcgdex_id"   # card-hub v1.0.8-rc5 records the TCGdex id of a card the tester adds
     sections = rules.SECTIONS
     sorts, groups = rules.COLLECTION_SORTS, rules.COLLECTION_GROUPS
     limits = rules.LIMITS
