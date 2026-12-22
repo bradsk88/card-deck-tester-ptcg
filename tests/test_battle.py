@@ -1705,3 +1705,64 @@ def test_always_on_abilities_take_less_damage_and_add_hp():
     assert mt.hp(a) == 70
     t.move(t.zone(0, "deck")[0], "bench")
     assert mt.hp(a) == 100 and mt.hp(t.zone(0, "bench")[0]) == 90
+
+
+URSA = {**mon("Ursaluna", 260, types=("Fighting",)), "id": "t-urs", "abilities": [{"type": "Ability", "name": "Battle-Hardened", "effect":
+        "When you play this Pokémon from your hand onto your Bench during your turn, you may attach up to 2 Basic {F} Energy "
+        "cards from your hand to this Pokémon."}]}
+
+
+def ursa_table(humans=()):
+    """Player 0: an Active, Ursaluna, 3 Fighting Energy and a Fire Energy in hand; player 1: one Active."""
+    fight = energy("Fighting")
+    raws = {r["id"]: r for r in (mon("A"), URSA, fight, FIRE, mon("B", 300))}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(mon("A")), card(URSA), card(fight), card(fight), card(fight), card(FIRE)], [card(mon("B", 300))]], ["A", "B"], 1)
+    t.move(t.zone(0, "deck")[0], "active")
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "hand")
+    t.move(t.zone(1, "deck")[0], "active")
+    t.turn, t.humans = 3, set(humans)
+    return t, Match(t, raws)
+
+
+def test_battle_hardened_attaches_up_to_2_fighting_energy_from_the_hand_as_it_is_benched():
+    """ptcg#26: Bloodmoon Ursaluna's Battle-Hardened (sv06.5-025); a person picks each card, or none."""
+    from card_deck_tester.battle import Pending
+    t, mt = ursa_table()
+    assert not any(o["id"].startswith("ability:") for o in mt.turn_options(0, False, False))     # played, not greyed
+    urs = next(x for x in t.zone(0, "hand") if mt.name(x) == "Ursaluna")
+    mt.bench_basics(0, [urs])
+    assert sorted(mt.name(x) for x in urs.attached) == ["Fighting Energy", "Fighting Energy"]
+    assert sorted(mt.name(x) for x in t.zone(0, "hand")) == ["Fighting Energy", "Fire Energy"]
+    t, mt = ursa_table(humans=[0])
+    urs = next(x for x in t.zone(0, "hand") if mt.name(x) == "Ursaluna")
+    with pytest.raises(Pending):
+        mt.bench_basics(0, [urs])
+    assert t.pending["prompt"] == "Ursaluna's Battle-Hardened: use it?"
+    t, mt = ursa_table(humans=[0])
+    urs = next(x for x in t.zone(0, "hand") if mt.name(x) == "Ursaluna")
+    t.choices = ["use"]
+    with pytest.raises(Pending):
+        mt.bench_basics(0, [urs])
+    assert [o["label"] for o in t.pending["options"]] == ["Fighting Energy", "Take none"]     # no Fire Energy
+    t, mt = ursa_table(humans=[0])
+    urs = next(x for x in t.zone(0, "hand") if mt.name(x) == "Ursaluna")
+    one = next(x for x in t.zone(0, "hand") if mt.name(x) == "Fighting Energy")
+    t.choices = ["use", f"take:{one.uid}", "done"]
+    mt.bench_basics(0, [urs])
+    assert [mt.name(x) for x in urs.attached] == ["Fighting Energy"]     # a person may stop after one
+
+
+def test_teal_dance_attaches_from_the_hand_then_draws():
+    """Teal Dance (Teal Mask Ogerpon ex sv06-025): once a turn, a Basic {G} Energy from the hand, then a card if it did."""
+    leaf = energy("Grass")
+    ogre = {**mon("Ogerpon", 210, types=("Grass",)), "id": "t-ogr", "abilities": [{"type": "Ability", "name": "Teal Dance", "effect":
+            "Once during your turn, you may attach a Basic {G} Energy card from your hand to this Pokémon. If you attached Energy to a "
+            "Pokémon in this way, draw a card."}]}
+    t, mt, a, d = table_with(ogre, mon("Big", 300), deck=[leaf, leaf, FIRE])
+    from card_deck_tester_ptcg.battle import ability_played
+    assert ability_played(ogre, 0)
+    t.move(t.zone(0, "deck")[0], "hand")
+    trainers.use_ability(mt, 0, a, 0)
+    assert [mt.name(x) for x in a.attached] == ["Grass Energy"] and len(t.zone(0, "hand")) == 1     # attached, drew 1

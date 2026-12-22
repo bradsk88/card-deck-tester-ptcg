@@ -430,6 +430,35 @@ def do_attach_self(mt, p, m, card):
         t.shuffle(p)
 
 
+def hand_energy(mt, p, m, card):
+    """The Energy cards in `p`'s hand an "attach ... from your hand to this Pokémon" Ability may attach (Battle-Hardened,
+    Bloodmoon Ursaluna sv06.5-025: group 2 "Basic ", group 3 the type)."""
+    return [x for x in mt.t.zone(p, "hand") if x is not card and mt.raw(x).get("category") == "Energy"
+            and (not m.group(2) or is_basic_energy(mt.raw(x))) and m.group(3) in energy_provides(mt.raw(x))]
+
+
+def hand_attach_worth(mt, p, m, card):
+    got = hand_energy(mt, p, m, card)
+    return min(len(got), num(m.group(1).replace("up to ", ""))) * 1.0 if got else (0.0 if p in mt.t.humans else None)
+
+
+def do_hand_attach(mt, p, m, card):
+    t = mt.t
+    n = num(m.group(1).replace("up to ", ""))
+    got = choose_cards(mt, p, hand_energy(mt, p, m, card), n, f"Choose an Energy card from your hand to attach to {mt.name(card)}",
+                       ai=hand_energy(mt, p, m, card)[:n])
+    with t.step(f"{t.names[p]} attaches {', '.join(mt.name(x) for x in got) or 'nothing'} from their hand to {mt.name(card)}.", p):
+        for x in got:
+            t.attach(x, card)
+    if got:
+        card.state["hand_attached"] = t.turn     # for "If you attached Energy to a Pokémon in this way, draw a card." (Teal Dance)
+
+
+def do_draw_if_attached(mt, p, m, card):
+    if card.state.get("hand_attached") == mt.t.turn:
+        do_draw(mt, p, m, card)
+
+
 def look_worth(mt, p, m, card):
     top = mt.t.zone(p, "deck")[:int(m.group(1))]
     return sum(need(mt, p, x) for x in pick(mt, p, top, int(m.group(2)))) / 3 if top else None
@@ -692,6 +721,9 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
     (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
     (SEARCH + r" and attach (?:it|them) to this Pokémon\. Then, shuffle your deck\.", attach_self_worth, do_attach_self, False),     # Abilities
+    (rf"Attach (a|up to \d+) (Basic )?\{{([{SYMBOLS}])\}} Energy cards? from your hand to this Pokémon\.", hand_attach_worth, do_hand_attach,
+     False),                                   # Abilities: Battle-Hardened (as it's benched), Fiery Flapping
+    (r"If you attached Energy to a Pokémon in this way, draw (a|\d+) cards?\.", ZERO, do_draw_if_attached, False),     # Teal Dance
     (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
      look_worth, do_look, False),
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
