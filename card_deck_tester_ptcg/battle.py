@@ -1541,6 +1541,7 @@ class Match:
                 gap = not why and not effect_played(atk)
                 note = f"Does nothing now: {why}" if why else "Only its damage: this app can't play the rest of it yet" if gap else None
                 add(f"attack:{i}", f"{atk.get('name')}{f' ({dmg})' if dmg else ''}", [a], off,
+                    **({"end": True} if t.turn == 1 else {}),      # going first: the card's preview leads with End turn
                     **({"note": note} if note else {}),
                     **({"report": report_url(self.raw(a), atk.get("name"), atk.get("effect"))} if gap else {}))
         add("end", "End turn", [])
