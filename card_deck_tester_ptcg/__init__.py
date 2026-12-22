@@ -69,6 +69,10 @@ class PokemonTCG(Game):
         raws = {c.id: battle.SOLO_RAWS.get(c.id) or await self.tcgdex.card(c.id) for c in cards}
         battle.Match(table, raws).play()
 
+    async def battle_gaps(self, card):
+        raw = await self.tcgdex.card(card.id)
+        return battle.battle_gaps(raw) if raw else []
+
     async def card_rules(self, card):
         raw = await self.tcgdex.card(card.id)
         if not raw:

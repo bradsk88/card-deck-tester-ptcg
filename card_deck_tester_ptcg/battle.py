@@ -246,6 +246,32 @@ def report_url(raw, what, text, chosen=None, ability=False, wrong=False):
     return f"{REPORT}?{urlencode({'title': title, 'body': body}, quote_via=quote)}"
 
 
+def ability_played(raw, i):
+    """Whether battles play the `i`th Ability on Pokémon `raw`: once a turn, as it is played from the hand, or always on
+    (a Retreat Cost it takes away)."""
+    eff = ((raw.get("abilities") or [])[i].get("effect") or "").strip()
+    return bool(ENTRY_COUNTERS.search(eff) or any(pat.fullmatch(eff) for pat, _, _ in FREE_RETREAT)
+                or trainers.trigger_plan(raw, i) or trainers.ability_plan(raw, i))
+
+
+def battle_gaps(raw):
+    """What of card `raw` test battles don't play yet (Game.battle_gaps), each with a link to report it."""
+    gaps = []
+    for i, ab in enumerate(raw.get("abilities") or []):
+        if not ability_played(raw, i):
+            gaps.append({"text": f"Ability {ab.get('name')}: not played in test battles",
+                         "report": report_url(raw, ab.get("name"), ab.get("effect"), ability=True), "report_label": "Report missing ability"})
+    for atk in raw.get("attacks") or []:
+        if not effect_played(atk):
+            gaps.append({"text": f"{atk.get('name')}: only its damage is played in test battles",
+                         "report": report_url(raw, atk.get("name"), atk.get("effect"))})
+    kind = raw.get("trainerType")
+    if kind == "Stadium" or kind and not trainers.plan(raw):
+        gaps.append({"text": "Stadiums aren't played in test battles" if kind == "Stadium" else "Not played in test battles",
+                     "report": report_url(raw, raw.get("name"), raw.get("effect"))})
+    return gaps
+
+
 def effect_played(attack):
     """Whether all of the attack's text is played (see PLAYED)."""
     text = attack.get("effect") or ""

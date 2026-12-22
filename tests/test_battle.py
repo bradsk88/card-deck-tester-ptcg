@@ -1554,3 +1554,20 @@ def test_a_played_trainer_carries_a_link_to_say_it_did_the_wrong_thing():
     report = cards["Nest Ball"]["report"]
     assert report.startswith("https://github.com/bradsk88/card-deck-tester-ptcg/issues/new?") and "didn%27t%20do%20what%20it%20says" in report
     assert "report" not in cards["Embling"] and "report" not in cards["Fire Energy"]     # Trainers only
+
+
+def test_battle_gaps_name_what_test_battles_leave_out():
+    """Deck Lab warns beside a verdict (dev, 2026-12-21): an Ability, the rest of an attack, a Trainer or a Stadium that
+    test battles don't play, each with a link to report it; what they do play is left out."""
+    from card_deck_tester_ptcg.battle import battle_gaps
+    fairy = {**mon("Fairy"), "id": "t-fai", "abilities": [{"type": "Ability", "name": "Fairy Zone",
+                                                           "effect": "Your opponent's Dragon Pokémon have Weakness to Psychic."}]}
+    gaps = battle_gaps(fairy)
+    assert [g["text"] for g in gaps] == ["Ability Fairy Zone: not played in test battles"]
+    assert gaps[0]["report_label"] == "Report missing ability" and "play%20the%20Ability%20Fairy%20Zone" in gaps[0]["report"]
+    assert battle_gaps(FLYING_ENTRY) == []          # played as it is benched
+    odd = {**mon("Odd"), "id": "t-odd", "attacks": [{"name": "Riddle", "damage": 10, "effect": "Your opponent tells you a riddle."}]}
+    assert [g["text"] for g in battle_gaps(odd)] == ["Riddle: only its damage is played in test battles"]
+    assert [g["text"] for g in battle_gaps(FIELD)] == ["Stadiums aren't played in test battles"]
+    weird = {"id": "t-wi", "name": "Weird Item", "category": "Trainer", "trainerType": "Item", "effect": "Sing a song."}
+    assert [g["text"] for g in battle_gaps(weird)] == ["Not played in test battles"]
