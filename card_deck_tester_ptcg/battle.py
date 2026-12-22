@@ -43,7 +43,10 @@ PRIZE_IF = re.compile(r"If (your opponent|you) (doesn't have|don't have|has|have
                       r"remaining, this attack does nothing\.")
 NOT_EX_IF = re.compile(r"If your opponent's Active Pokémon isn't a Pokémon-EX, this attack does nothing\.")
 NOT_CONFUSED_IF = re.compile(r"If this Pokémon isn't Confused, this attack does nothing\.")
-LOCK = re.compile(r"During your next turn, this Pokémon can't (?:attack|use ([\w'’ -]+))\.")
+# "can't use attacks" is every attack (Boundless Power, Stonjourner me01-081: ptcg#25 follow-up); "If tails, ..." uses the
+# attack's own coin if it flipped one, else its own; group "name": the one attack it can't use (None: any)
+LOCK = re.compile(r"(?:(?:Flip a coin\. )?(?P<flip>If tails, ))?(?:(?<!If you do, )[Dd]uring your next turn, this Pokémon can't (?:attack|use attacks|use "
+                  r"(?P<name>[\w'’ -]+))|this Pokémon can't attack during your next turn)\.")
 DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+) )?Energy from this Pokémon\.")
 # Effects on the attacker, the defender or the hands that need no choice (see Match.effects and Match.damage)
 SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
@@ -795,8 +798,9 @@ class Match:
                 t.attach(tool, pk)
                 t.played(tool)
 
-    def after_effects(self, a, atk):
-        """The attacker's own effects: discarding Energy from it, not attacking next turn."""
+    def after_effects(self, a, atk, coin=None):
+        """The attacker's own effects: discarding Energy from it, not attacking next turn. `coin`: the attack's coin
+        (True heads) if it already flipped one, for an "If tails" of its own."""
         t, text = self.t, atk.get("effect") or ""
         if m := DISCARD.search(text):
             kind = m.group(2)
@@ -807,8 +811,8 @@ class Match:
                 with t.step(f"{self.name(a)} discards {self.plural(len(pool[:n]), 'Energy')}.", a.owner):
                     for x in pool[:n]:
                         t.move(x, "discard")
-        if m := LOCK.search(text):
-            a.state["locked"] = (t.turn + 2, m.group(1))
+        if (m := LOCK.search(text)) and (not m.group("flip") or not (coin if coin is not None else t.flip(atk.get("name", "")))):
+            a.state["locked"] = (t.turn + 2, m.group("name"))
 
     def setup_rank(self, piece):
         """Best Active to start with first: the cheapest attack, then the most HP."""
@@ -1041,8 +1045,8 @@ class Match:
                           * (0.5 if m.group("flip") else 1))
         if m := PROTECT.search(text):
             worth += 25 * (0.5 if m.group("flip") else 1)
-        if LOCK.search(text):
-            worth -= 20
+        if m := LOCK.search(text):
+            worth -= 20 * (0.5 if m.group("flip") else 1)
         if m := DISCARD.search(text):
             worth -= 15 * (len(self.energies(a)) if m.group(1) == "all" else trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1)))
         return worth
@@ -1088,7 +1092,7 @@ class Match:
                     t.score(dmg)
             if heads is False:                          # tails: nor its effects or costs
                 return False
-            self.after_effects(a, atk)
+            self.after_effects(a, atk, coin[0] if coin else None)
             if self.effects(a, d, atk, heads):
                 return True
         if d.marks >= self.hp(d) and self.knock_out(p, d):

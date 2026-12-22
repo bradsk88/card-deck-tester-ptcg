@@ -8,7 +8,7 @@ import pytest
 from card_deck_tester.battle import Table
 from card_deck_tester.model import Card
 from card_deck_tester_ptcg import trainers
-from card_deck_tester_ptcg.battle import ZONES, Match, attack_damage, effect_played, prize_value
+from card_deck_tester_ptcg.battle import LOCK, ZONES, Match, attack_damage, effect_played, prize_value
 
 
 def mon(name, hp=60, stage="Basic", evolve_from=None, attacks=(), types=("Fire",), weak=None, retreat=1):
@@ -95,6 +95,25 @@ def test_cant_attack_next_turn():
     turns = [s["turn"] for s in t.steps if s["log"].startswith("Boltar uses Big Bolt")]
     assert turns and all(b - a >= 4 for a, b in zip(turns, turns[1:]))     # every other one of A's turns
 
+
+
+def test_cant_use_attacks_next_turn_and_its_coin_versions():
+    """Boundless Power (Stonjourner me01-081, after ptcg#25): 'can't use attacks' was read as an attack named 'attacks'."""
+    for text in ("During your next turn, this Pokémon can't use attacks.",
+                 "Flip a coin. If tails, this Pokémon can't attack during your next turn."):
+        bolt = mon("Boltar", 200, attacks=[("Big Bolt", ["Fire"], "10", text)])
+        t = game([bolt] + [FIRE] * 39, [mon("Wall", 300, attacks=[])] * 40)
+        turns = [s["turn"] for s in t.steps if s["log"].startswith("Boltar uses Big Bolt")]
+        gaps = [b - a for a, b in zip(turns, turns[1:])]
+        assert turns and all(g >= 2 for g in gaps) and (4 in gaps)                   # locked after it (every tails)
+        if "tails" in text:
+            assert 2 in gaps                                                          # heads: free to attack again
+        else:
+            assert all(g >= 4 for g in gaps)
+    m = LOCK.search("Flip a coin. If heads, this attack does 30 more damage. If tails, during your next turn, this Pokémon can't attack.")
+    assert m.group("flip") and m.group("name") is None
+    assert LOCK.search("During your next turn, this Pokémon can't use Big Bolt.").group("name") == "Big Bolt"
+    assert not LOCK.search("You may do 30 more damage. If you do, during your next turn, this Pokémon can't attack.")
 
 def test_no_basic_pokemon_loses():
     t = game([FIRE] * 40, [EMBER] * 40)
