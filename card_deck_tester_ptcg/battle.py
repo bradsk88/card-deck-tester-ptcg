@@ -30,6 +30,9 @@ ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
          BattleZone("bench", "Bench", "row", line=0, size=5),
          BattleZone("hand", "Hand", "hand", line=1),
          BattleZone("stadium", "Stadium", "pile", area="left", line=1)]   # one Stadium in play in all: on the side that played it
+# Why a clicked card has no move at setup: the rule, true for every card (one already in play too, pic13)
+UNLISTED_ACTIVE = "Only a Basic Pokémon from your hand can start in the Active Spot"
+UNLISTED_BENCH = "Only a Basic Pokémon from your hand can go on your Bench"
 BENCH_SIZE = 5
 PRIZES = 6
 ALL_TYPES = set(TYPE_SYMBOL.values())
@@ -753,7 +756,7 @@ class Match:
             basics = sorted((x for x in t.zone(p, "hand") if self.is_basic(x)), key=self.setup_rank)
             pick = t.choose(p, "Choose your Active Pokémon", [
                 {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "short": "Make Active", "uids": [x.uid]} for x in basics],
-                unlisted="This is not a Basic Pokémon")
+                unlisted=UNLISTED_ACTIVE)
             first_up = t.pieces[int(pick.split(":")[1])] if pick else basics[0]
             with t.step(f"{t.names[p]} puts {self.name(first_up)} in the Active Spot.", p):
                 t.move(first_up, "active")
@@ -1477,7 +1480,7 @@ class Match:
             opts = [{"id": f"bench:{x.uid}", "label": f"Bench {self.name(x)}", "short": "Bench", "uids": [x.uid],
                      **({"off": "Your Bench is full"} if room <= 0 else {})} for x in basics]
             pick = t.choose(p, "Put Basic Pokémon on your Bench", opts + [{"id": "done", "label": "Done", "uids": []}],
-                            unlisted="This is not a Basic Pokémon")
+                            unlisted=UNLISTED_BENCH)
             if pick == "done":
                 return
             x = t.pieces[int(pick.split(":")[1])]

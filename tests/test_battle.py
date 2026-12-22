@@ -211,6 +211,8 @@ def test_a_person_picks_their_active_and_bench():
     t = live(deck, deck, [f"active:{pick.uid}"])
     assert [x.uid for x in t.zone(0, "active")] == [pick.uid] and t.pending["prompt"] == "Put Basic Pokémon on your Bench"
     assert enabled(t) == [f"bench:{x.uid}" for x in basics[:-1]] + ["done"]
+    # the Active one clicked again has no move: the reason names the rule, not "not a Basic" (pic13)
+    assert t.pending["unlisted"] == "Only a Basic Pokémon from your hand can go on your Bench"
     t = live(deck, deck, [f"active:{pick.uid}", "done"])
     assert t.zone(0, "bench") == [] and len(t.zone(0, "prizes")) == 6 and t.pending["prompt"] == "Your turn"
 
