@@ -917,6 +917,8 @@ def test_fly_heads_shields_this_pokemon_tails_does_nothing():
         t.rng.seed(seed); mt.strike(0, mt.attacks(a)[0])
         t.turn += 1
         seen.add((d.marks, mt.adjusted(80, d, a), mt.shielded(a)))
+        said = " ".join(s["log"] for s in t.steps if s["log"])
+        assert ("Heads: during B's next turn" in said) == mt.shielded(a)        # the coin is in the log, not only on the table
     assert seen == {(0, 80, False), (60, 0, True)}
     t, mt, a, d = face_off(mon("Kak", attacks=[("Hide", ["Colorless"], "", "Prevent all damage done to this Pokémon by attacks "
                                              "during your opponent's next turn.")]), mon("Big", 300, attacks=[("Sting", ["Colorless"], "10", "Your opponent's Active Pokémon is now Poisoned.")]))
@@ -925,6 +927,7 @@ def test_fly_heads_shields_this_pokemon_tails_does_nothing():
     t.turn += 1
     mt.strike(1, mt.attacks(d)[0])
     assert a.marks == 0 and a.tags == ["Poisoned", "No damage"]       # damage only: the Poison still lands
+    assert "Big uses Sting for 0 damage (Kak's Hide: no damage)." in " ".join(s["log"] for s in t.steps if s["log"])
     t.turn += 1
     assert mt.adjusted(80, d, a) == 80                   # one turn only
 

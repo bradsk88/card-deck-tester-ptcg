@@ -609,6 +609,8 @@ class Match:
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
         if out and guard and guard[0] == self.t.turn:
             out = 0 if guard[1] is None else max(0, out - guard[1])
+            self.why.append(f"{self.name(defender)}'s {defender.state.get('guard_by', 'last attack')}: "
+                            + ("no damage" if guard[1] is None else f"−{guard[1]}"))
         if out:
             out = max(0, out - self.less_damage(attacker, defender, "after"))
         return out
@@ -1175,11 +1177,13 @@ class Match:
                 self.inflict(onto, cs, n)
         if m := GUARD.search(text):
             a.state["guard"] = (t.turn + 1, int(m.group(1)), False)
+            a.state["guard_by"] = atk.get("name", "")
             self.guard_tag(a, f"−{m.group(1)} damage")
         if (m := PROTECT.search(text)) and (not m.group("flip") or won(m)):
             a.state["guard"] = (t.turn + 1, None, bool(m.group("fx")))
+            a.state["guard_by"] = atk.get("name", "")
             self.guard_tag(a, "Invincible" if m.group("fx") else "No damage")
-            with t.step(f"During {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
+            with t.step(f"{'Heads: d' if m.group('flip') else 'D'}uring {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
         if (m := PIN.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
