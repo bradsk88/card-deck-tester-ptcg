@@ -673,6 +673,23 @@ def test_damage_to_itself_can_knock_out_the_attacker():
     assert a.zone == "discard"
 
 
+def test_damage_counting_their_actives_retreat_cost():
+    """Superpowered Throw (Heracross sv01-002, ptcg#31) and its siblings: more/less/plain/minus for each {C} in the Retreat Cost."""
+    def hit(damage, text, retreat):
+        t, mt, a, d = face_off(mon("Att", attacks=[("Go", ["Colorless"], damage, text)]), mon("Big", 300, retreat=retreat))
+        assert effect_played(mt.attacks(a)[0]), text
+        mt.strike(0, mt.attacks(a)[0])
+        return d.marks
+    assert hit("30+", "This attack does 30 more damage for each {C} in your opponent's Active Pokémon's Retreat Cost.", 3) == 120
+    assert hit("30+", "This attack does 30 more damage for each {C} in your opponent's Active Pokémon's Retreat Cost.", 0) == 30
+    assert hit("20×", "This attack does 20 damage for each Colorless in your opponent’s Active Pokémon’s Retreat Cost.", 2) == 40
+    assert hit("90-", "This attack does 30 less damage for each {C} in your opponent's Active Pokémon's Retreat Cost.", 2) == 30
+    assert hit("90-", "This attack does 30 less damage for each {C} in your opponent's Active Pokémon's Retreat Cost.", 4) == 0
+    assert hit("50-", "Does 50 damage minus 10 damage for each Colorless in the Defending Pokémon's Retreat Cost.", 1) == 40
+    assert hit("30+", "If your opponent's Active Pokémon has no Retreat Cost, this attack does 80 more damage.", 0) == 110
+    assert hit("30+", "If your opponent's Active Pokémon has no Retreat Cost, this attack does 80 more damage.", 1) == 30
+
+
 def test_more_damage_if_the_opponents_active_is_a_kind():
     """Cross-Cut (Seviper sv02-137) and its siblings: stage, ex/V/EX/GX by name, a type, two kinds with "or"."""
     def hit(kind, defender):

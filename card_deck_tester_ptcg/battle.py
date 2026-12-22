@@ -224,13 +224,23 @@ IF_ENERGY_IN_PLAY = re.compile(rf"If you have (?:at least )?(\d+) (?:\{{([GRWLPF
 PER_ENERGY_ALL = re.compile(rf"This attack does (\d+) (more )?damage for each (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy attached to all of "
                             r"your (opponent's )?(?:(\w+'s) )?Pokémon\.")
 PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
+# "This attack does 30 more damage for each {C} in your opponent's Active Pokémon's Retreat Cost." (Superpowered Throw,
+# Heracross sv01-002; ~65 attacks, older "Defending Pokémon" wordings too): "n"/"tn" how much for each, "how" more/less,
+# "minus" (printed damage minus); the count is the Retreat Cost now (0 when an Ability takes it away)
+PER_THEIR_RETREAT = re.compile(
+    r"(?:This attack does|Does) (?:\d+ damage (?:plus |(?P<minus>minus) ))?(?:(?P<n>\d+) (?P<how>more |less )?damage for each|"
+    r"(?P<tn>\d+) damage times the number of) (?:\{C\}|Colorless|Energy)(?: Energy)? in (?:your opponent['’]s Active Pokémon['’]s|"
+    r"the Defending Pokémon's) Retreat Cost(?: \(after applying effects to the Retreat Cost\))?\.(?:\x22| Damage is calculated using the "
+    r"Defending Pokémon's Retreat Cost after applying effects to the Retreat Cost\.)?")
+# "If your opponent's Active Pokémon has no Retreat Cost, this attack does 80 more damage." (and "If the Defending Pokémon ...")
+NO_RETREAT_IF = re.compile(r"If (?:your opponent's Active Pokémon|the Defending Pokémon) has no Retreat Cost, this attack does (\d+) more damage\.")
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, GUST_ATTACK,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
@@ -641,6 +651,11 @@ class Match:
         if m := PER_THEIR_BENCH.search(text):
             per = int(m.group(1)) * len(self.t.zone(d.owner, "bench"))
             base = base + per if m.group(2) else per
+        if (m := PER_THEIR_RETREAT.search(text)) and d is not None:
+            per = int(m.group("n") or m.group("tn")) * self.retreat_cost(d)
+            base = max(0, base - per) if m.group("minus") or m.group("how") == "less " else base + per if m.group("how") else per
+        if (m := NO_RETREAT_IF.search(text)) and d is not None and not self.retreat_cost(d):
+            base += int(m.group(1))
         if m := PER_OWN_COUNTER.search(text):
             own = m.group(2) == "this Pokémon" or self.name(a).endswith(m.group(2))     # "Dodrio" on Dark Dodrio
             whose = a if own else d if d is not None and m.group(2) in THEIR_ACTIVE else None
