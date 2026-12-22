@@ -1782,3 +1782,23 @@ def test_mad_bite_counts_the_damage_counters_on_their_active():
     a.marks, d.marks = 30, 50
     mt.strike(0, mt.attacks(a)[0])
     assert d.marks == 50 + 10 + 3 * 10                  # its own counters, not the Defending Pokémon's
+
+
+BELT = trainer("Black Belt's Training", "Supporter", "During this turn, attacks used by your Pokémon do 40 more damage to your opponent's "
+               "Active Pokémon ex (before applying Weakness and Resistance).")
+
+
+def test_black_belts_training_adds_40_to_their_active_ex_this_turn():
+    """ptcg#28: Black Belt's Training (sv09-143); not to a non-ex, not next turn."""
+    hitter = mon("Hitter", 100, attacks=[("Punch", ["Fire"], "30", None)])
+    for them, more in ((mon("Big ex", 600), 40), (mon("Big", 600), 0)):
+        t, mt, a, d = table_with(hitter, them, mine=[FIRE], deck=[BELT])
+        belt = t.zone(0, "deck")[0]
+        t.move(belt, "hand")
+        trainers.play(mt, 0, belt)
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == 30 + more
+        t.turn += 2
+        d.marks = 0
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == 30                            # the next turn: gone

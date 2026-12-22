@@ -697,6 +697,35 @@ CONDS = [(pat, test, why, (lambda: lambda mt, p, m, card: None)()) for pat, test
 
 
 SEARCH = r"Search your deck for (up to (\d+)|a|an) (.+?)"
+# "During this turn, attacks used by your Pokémon do 40 more damage to your opponent's Active Pokémon ex (before applying
+# Weakness and Resistance)." (Black Belt's Training sv09-143; Premium Power Pro's "your {F} Pokémon", Gladion's Final Battle's
+# "your Pokémon that don't have a Rule Box"): group 1 whose attacks, 2 how much, 3 " ex" (only to their ex)
+BOOST = (rf"During this turn, attacks used by your (Pokémon that don't have a Rule Box|\{{[{SYMBOLS}]\}} Pokémon|Pokémon) do (\d+) more "
+         r"damage to your opponent's Active Pokémon( ex)? \(before applying Weakness and Resistance\)\.")
+
+
+def boost_holds(mt, m, attacker, defender):
+    who = m.group(1)
+    if who.startswith("{") and who[1] not in {TYPE_SYMBOL.get(y) for y in mt.raw(attacker).get("types") or []}:
+        return False
+    if who.endswith("Rule Box") and RULE_BOX.search(mt.name(attacker)):
+        return False
+    return defender is not None and defender.zone == "active" and (not m.group(3) or bool(re.search(r"\bex$", mt.name(defender))))
+
+
+def boost_worth(mt, p, m, card):
+    a, d = (mt.t.zone(p, "active") or [None])[0], (mt.t.zone(1 - p, "active") or [None])[0]
+    if p in mt.t.humans:
+        return 0.0
+    return int(m.group(2)) / 30 if a is not None and mt.payable(a) and boost_holds(mt, m, a, d) else None
+
+
+def do_boost(mt, p, m, card):
+    if not hasattr(mt, "boosts"):
+        mt.boosts = {}
+    mt.boosts.setdefault(p, []).append((mt.t.turn, m))
+
+
 EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You can (?:use|play) this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
     (r"You can (?:use|play) this card only when it is the last card in your hand\.", lambda mt, p, m, c: 0.0 if last_can(mt, p, m, c) else None,
@@ -735,6 +764,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)", ZERO, do_switch_out, False),
     (r"Shuffle up to (\d+) in any combination of Pokémon and Basic Energy cards from your discard pile into your deck\.", rod_worth, do_rod, False),
     (r"Your opponent discards cards from their hand until they have (\d+) cards in their hand\.", trim_worth, do_trim, False),
+    (BOOST, boost_worth, do_boost, True),
 ]
 EFFECTS = [(re.compile(pat), worth, do, late) for pat, worth, do, late in EFFECTS]
 
@@ -936,5 +966,10 @@ def tool_hp(mt, piece):
 
 
 def tool_damage(mt, attacker, defender):
+    """More damage from the attacker's Tools and its player's Supporters this turn (BOOST)."""
     ex = re.search(r"\bex$", mt.name(defender))
-    return sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker) if kind == "ex damage" and ex)
+    turn = [b for b in getattr(mt, "boosts", {}).get(attacker.owner, []) if b[0] == mt.t.turn]
+    return (sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker) if kind == "ex damage" and ex)
+            + sum(int(m.group(2)) for _, m in turn if boost_holds(mt, m, attacker, defender)))
+
+
