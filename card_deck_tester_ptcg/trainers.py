@@ -8,7 +8,7 @@ Not played yet: Trainers whose text has a piece not listed here."""
 
 import re
 
-from .rules import TYPE_SYMBOL, energy_provides, is_basic_energy
+from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides, is_basic_energy
 
 SYMBOLS = "".join(TYPE_SYMBOL.values())
 
@@ -774,9 +774,38 @@ TOOLS = [  # (pattern, kind, ...): HP or damage a Tool gives the Pokémon it's a
                 r"\(before applying Weakness and Resistance\)\."), "ex damage"),
 ]
 
-STADIUMS = [  # (pattern, kind): what a Stadium in play lets each player do on their turn (a move the Match offers)
+# Stadiums that change the Retreat Cost of the Pokémon in play it names (Beach Court sv01-167, ptcg#32: "each Basic Pokémon in
+# play (both yours and your opponent's) is {C} less"); who: Basic, a type (non-), an owner ("N's"), one name ("Psyduck")
+_WHO = (r"(?P<basic>Basic )?(?:(?P<non>non-)?(?:\{(?P<sym>[GRWLPFDMY])\}|(?P<type>Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|"
+        r"Metal|Fairy|Dragon)) )?(?:(?P<owner>[A-Z]\w*['’]s) )?Pokémon|(?P<name>[A-Z]\w+)")
+RETREAT_STADIUM = re.compile(rf"The Retreat Cost of each (?:{_WHO}) in play(?: \(both yours and your opponent['’]s\))? is "
+                             r"(?P<n>(?:\{C\}|Colorless)+|\d+) (?P<how>less|more)\.")
+RETREAT_NONE_STADIUM = re.compile(rf"(?:{_WHO}) in play \(both yours and your opponent['’]s\) have no Retreat Cost\.")
+
+STADIUMS = [  # (pattern, kind): what a Stadium in play lets each player do on their turn (a move the Match offers), or
+    # "retreat": what it does by being in play (Match.retreat_cost)
     (re.compile(r"Once during each player's turn, that player may put a card from their hand on top of their deck\."), "topdeck"),
+    (RETREAT_STADIUM, "retreat"), (RETREAT_NONE_STADIUM, "retreat"),
 ]
+
+
+def stadium_retreat(raw, mon):
+    """What Stadium `raw` in play does to the Retreat Cost of Pokémon `mon` (its card): +N more, -N less, "none" (it has no
+    Retreat Cost) or None (no change)."""
+    text = (raw.get("effect") or "").strip()
+    for pat in (RETREAT_STADIUM, RETREAT_NONE_STADIUM):
+        if not (m := pat.fullmatch(text)):
+            continue
+        kind = SYMBOL_TYPE.get(m["sym"]) if m["sym"] else m["type"]
+        name = mon.get("name") or ""
+        if (m["basic"] and mon.get("stage") != "Basic" or kind and (kind in (mon.get("types") or [])) == bool(m["non"])
+                or m["owner"] and not name.startswith(m["owner"].replace("’", "'") + " ") or m["name"] and name != m["name"]):
+            return None
+        if pat is RETREAT_NONE_STADIUM:
+            return "none"
+        n = int(m["n"]) if m["n"].isdigit() else m["n"].count("C")       # "{C}", "Colorless", "ColorlessColorless"
+        return n if m["how"] == "more" else -n
+    return None
 
 
 STADIUM_ONCE = re.compile(r"Once during each player[’']s turn, (?:if ([^,]+), )?(?:that player|he or she|they) may (\w)(.*)", re.S)

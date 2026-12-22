@@ -552,7 +552,12 @@ class Match:
         return None
 
     def retreat_cost(self, piece):
-        return 0 if self.free_retreat(piece) else int(self.raw(piece).get("retreat") or 0)
+        """`piece`'s Retreat Cost now: its printed one, changed by the Stadium in play (Beach Court: Basic Pokémon {C} less)."""
+        if self.free_retreat(piece):
+            return 0
+        cost, here = int(self.raw(piece).get("retreat") or 0), self.stadium()
+        change = here is not None and trainers.stadium_retreat(self.raw(here), self.raw(piece))
+        return 0 if change == "none" else max(0, cost + (change or 0))
 
     def energies(self, piece):
         return [energy_provides(self.raw(e)) for e in piece.attached if self.raw(e).get("category") == "Energy"]

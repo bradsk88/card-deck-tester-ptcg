@@ -996,6 +996,29 @@ ACADEMY = trainer("Academy at Night", "Stadium", "Once during each player's turn
 FIELD = trainer("Odd Field", "Stadium", "Something no rule here covers.")
 
 
+def test_beach_court_takes_c_off_each_basic_pokemons_retreat_cost():
+    """Beach Court (sv01-167, ptcg#32) and its siblings: a Stadium in play changes the Retreat Cost of the Pokémon it names."""
+    court = trainer("Beach Court", "Stadium", "The Retreat Cost of each Basic Pokémon in play (both yours and your opponent's) is {C} less.")
+    t, mt, a, d = table_with(mon("Att", retreat=2), mon("Big", 300, retreat=1), deck=[court])
+    t.humans = {0}
+    s = t.zone(0, "deck")[0]
+    t.move(s, "hand")
+    assert not {o["id"]: o for o in mt.turn_options(0, False, False)}[f"stadium:{s.uid}"].get("off")
+    assert (mt.retreat_cost(a), mt.retreat_cost(d)) == (2, 1)
+    t.move(s, "stadium")
+    assert (mt.retreat_cost(a), mt.retreat_cost(d)) == (1, 0)
+    stage1 = {"name": "Pawmo", "stage": "Stage1", "types": ["Lightning"]}
+    assert trainers.stadium_retreat(court, stage1) is None
+    wasteland = trainer("Calamitous Wasteland", "Stadium", "The Retreat Cost of each Basic non-{F} Pokémon in play (both yours and "
+                        "your opponent's) is {C} more.")
+    assert trainers.stadium_retreat(wasteland, {"name": "X", "stage": "Basic", "types": ["Fire"]}) == 1
+    assert trainers.stadium_retreat(wasteland, {"name": "X", "stage": "Basic", "types": ["Fighting"]}) is None
+    dark = trainer("Dark City", "Stadium", "Basic Darkness Pokémon in play (both yours and your opponent’s) have no Retreat Cost.")
+    assert trainers.stadium_retreat(dark, {"name": "X", "stage": "Basic", "types": ["Darkness"]}) == "none"
+    plaza = trainer("Peculiar Plaza", "Stadium", "The Retreat Cost of each {P} Pokémon in play (both yours and your opponent's) is 2 less.")
+    assert trainers.stadium_retreat(plaza, {"name": "X", "stage": "Stage2", "types": ["Psychic"]}) == -2
+
+
 def test_academy_at_night_puts_a_card_from_the_hand_on_top_of_the_deck():
     """Academy at Night (sv06.5-054, ptcg#9): a Stadium stays in play; once a turn a person may put a hand card back on top."""
     t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[ACADEMY, ACADEMY, NEST, FIRE, FIRE])
