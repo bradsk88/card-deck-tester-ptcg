@@ -755,6 +755,23 @@ def test_lead_puts_a_supporter_from_the_deck_into_the_hand():
     assert not effect_played(table_with(melony, mon("Big", 300))[1].attacks(table_with(melony, mon("Big", 300))[2])[0])
 
 
+def test_power_charger_attaches_energy_from_the_deck_to_the_attacker():
+    """Power Charger (Bewear sv06.5-079, ptcg#33) and its siblings (Charge, Flame Charge): Energy from the deck onto this Pokémon."""
+    bewear = mon("Bewear", attacks=[("Power Charger", ["Colorless"], "", "Search your deck for a Basic Energy card and attach it to this "
+                                     "Pokémon. Then, shuffle your deck.")])
+    t, mt, a, d = table_with(bewear, mon("Big", 300), deck=[NEST, FIRE, FIRE])
+    assert effect_played(mt.attacks(a)[0])
+    had = len(mt.energies(a))
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(mt.energies(a)) == had + 1 and len(t.zone(0, "deck")) == 2 and d.marks == 0
+    two = mon("Att", attacks=[("Go", ["Colorless"], "", "Search your deck for up to 2 Fire Energy cards and attach them to this Pokémon. "
+                               "Shuffle your deck afterward.")])
+    t, mt, a, d = table_with(two, mon("Big", 300), deck=[FIRE, NEST, FIRE, FIRE])
+    had = len(mt.energies(a))
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(mt.energies(a)) == had + 2 and [mt.name(x) for x in t.zone(0, "deck")].count("Fire Energy") == 1
+
+
 def test_a_person_picks_what_a_trainer_s_discard_cost_discards():
     """Earthen Vessel (ptcg#11) and the other 'only if you discard N other cards' Trainers: a person picks each card to
     discard, with no Done before all N; then its search asks as before. The AI keeps discarding what it needs least."""

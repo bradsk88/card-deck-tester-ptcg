@@ -214,6 +214,10 @@ SEARCH_KIND = (rf"(?:Pokémon|Evolution Pokémon|Basic Pokémon|[Bb]asic Energy|
                rf"(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Pokémon|(?:[Bb]asic )?(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Energy)(?: cards?)?")
 HAND_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_KIND}), reveal (?:it|them), and put (?:it|them) into your hand\. "
                          r"Then,? shuffle your deck\.")
+# Cards from your deck attached to the attacker (Power Charger, Bewear sv06.5-079, ptcg#33), the way the Ability that does it is
+# played (trainers.do_attach_self): group 1 how many (None: 1), group 2 the kind
+ATTACH_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_KIND}) and attach (?:it|them) to this Pokémon\. "
+                           r"(?:Then,? shuffle your deck|Shuffle your deck afterward)\.")
 # "If you have at least 3 {D} Energy in play, this attack does 50 more damage." (Darkfall, Absol sv06.5-030): Energy cards of
 # that type (any, for "Energy") attached to your Pokémon in play; group 1 how many, group 2 the type, group 3 how much more
 IF_ENERGY_IN_PLAY = re.compile(rf"If you have (?:at least )?(\d+) (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy in play, this attack does (\d+) "
@@ -240,7 +244,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, GUST_ATTACK,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
@@ -1061,6 +1065,8 @@ class Match:
             worth += 12 * len(self.discard_attach_plan(a, m))
         if m := HAND_SEARCH.search(text):
             worth += 10 * (trainers.hand_worth(self, p, self._search(m), None) or 0)
+        if (m := ATTACH_SEARCH.search(text)) and (test := trainers.kind_test(self, m.group(2))):
+            worth += 12 * min(int(m.group(1) or 1), sum(1 for x in t.zone(p, "deck") if test(x)))
         if (m := DRAW.search(text)) and (n := self.draw_count(p, m)):
             v = trainers.draw_worth(self, p, n, len(t.zone(p, "hand")))
             worth += -40 if v is None else 8 * v
@@ -1221,6 +1227,8 @@ class Match:
             trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
         if m := HAND_SEARCH.search(text):
             trainers.do_hand(self, a.owner, self._search(m), None)
+        if m := ATTACH_SEARCH.search(text):
+            trainers.do_attach_self(self, a.owner, self._search(m), a)
         if (m := DISCARD_ATTACH.search(text)) and (plan := self.discard_attach_plan(a, m, ask=True)):
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:
