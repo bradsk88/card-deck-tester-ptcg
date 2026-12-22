@@ -350,6 +350,52 @@ def do_hand(mt, p, m, card):
         t.shuffle(p)
 
 
+# Salvatore (sv05-160), Evosoda, Wally: a card from the deck that evolves from 1 of your Pokémon goes onto it; Salvatore's
+# only one with no Abilities, and it and Wally lift the rule against evolving a Pokémon put down this turn (group "any")
+EVOLVE_SEARCH = (r"Search your deck for a card that (has no Abilities and )?evolves from 1 of your Pokémon(?: \(excluding Pokémon-EX\))?,? and "
+                 r"put it onto that Pokémon(?: to evolve it\.|\. \(This counts as evolving that Pokémon\.\)) (?:Then, shuffle your deck|"
+                 r"Shuffle your deck afterward)\. You can(?P<any>)(?:'t(?P<rule>))? use this card (?:during your first turn|on a Pokémon you put "
+                 r"down when you were setting up to play) or on a Pokémon that was put into play this turn\.")
+
+
+def evolve_pairs(mt, p, m):
+    """(card in the deck, the Pokémon in play it evolves) pairs this search may make."""
+    t = mt.t
+    rule = m.group("rule") is not None
+    mine = [pk for pk in t.zone(p, "active") + t.zone(p, "bench") if not rule or (t.turn > 2 and pk.state.get("in", 0) < t.turn)]
+    return [(x, pk) for x in t.zone(p, "deck") if mt.is_pokemon(x) and not (m.group(1) and mt.raw(x).get("abilities"))
+            for pk in mine if mt.raw(x).get("evolveFrom") == mt.name(pk)]
+
+
+def evolve_kind(m):
+    return f"Pokémon{' with no Abilities' if m.group(1) else ''} that evolves from 1 of yours"
+
+
+def evolve_search_worth(mt, p, m, card):
+    if evolve_pairs(mt, p, m):
+        return 2.5
+    return 0.0 if p in mt.t.humans and mt.t.zone(p, "deck") else None   # a person may search a deck that holds none
+
+
+def do_evolve_search(mt, p, m, card):
+    t = mt.t
+    pairs = evolve_pairs(mt, p, m)
+    best = max(pairs, key=lambda xy: (xy[1].zone == "active", mt.hp(xy[0])), default=None)
+    got = choose_cards(mt, p, [x for x, _ in pairs], 1, "Choose a card from your deck to evolve 1 of your Pokémon",
+                       ai=[best[0]] if best else [], among=t.zone(p, "deck"), kind=evolve_kind(m))
+    if got:
+        x = got[0]
+        onto = list({pk.uid: pk for y, pk in pairs if mt.name(y) == mt.name(x)}.values())
+        pk = pick_in_play(mt, p, onto, f"Choose the Pokémon to evolve into {mt.name(x)}", "Evolve", best[1] if best and best[1] in onto else onto[0])
+        with t.step(f"{t.names[p]} searches their deck and evolves {mt.name(pk)} into {mt.name(x)}.", p):
+            t.stack(x, pk)
+            t.played(x)
+            x.state["in"] = t.turn
+            t.reveal(x)
+    with t.step(f"{t.names[p]} shuffles their deck.", p):
+        t.shuffle(p)
+
+
 def attach_self_worth(mt, p, m, card):
     """An Ability's search that attaches what it finds to the Pokémon using it (Electrogenesis, Pawmot sv01-076)."""
     test = kind_test(mt, m.group(3))
@@ -638,6 +684,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
      r"\{\3\} Pokémon in any way you like\. Shuffle the other cards back into your deck\.", generator_worth, do_generator, False),
     (r"Switch your Active Pokémon with 1 of your Benched Pokémon\.", switch_worth, do_switch, True),
+    (EVOLVE_SEARCH, evolve_search_worth, do_evolve_search, False),
     (r"Switch in 1 of your opponent's Benched Pokémon to the Active Spot\.|Switch 1 of your opponent's Benched Pokémon with their Active Pokémon\.",
      gust_worth, do_gust, True),
     (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)", ZERO, do_switch_out, False),

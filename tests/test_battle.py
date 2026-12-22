@@ -1466,3 +1466,48 @@ def test_beset_stops_the_defending_pokemon_retreating_next_turn():
                  "retreat during your opponent's next turn.", "During your opponent's next turn, that Pokémon can't retreat."):
         assert effect_played({"effect": text}), text
     assert effect_played({"effect": "Your opponent's Active Pokémon is now Poisoned. During your opponent's next turn, that Pokémon can't retreat."})
+
+
+SALVATORE = {"id": "t-salv", "name": "Salvatore", "category": "Trainer", "trainerType": "Supporter",
+             "effect": "Search your deck for a card that has no Abilities and evolves from 1 of your Pokémon, and put it onto that Pokémon to "
+                       "evolve it. Then, shuffle your deck. You can use this card on a Pokémon you put down when you were setting up to play or "
+                       "on a Pokémon that was put into play this turn."}
+EVOSODA = {**SALVATORE, "id": "t-evo", "name": "Evosoda", "trainerType": "Item",
+           "effect": "Search your deck for a card that evolves from 1 of your Pokémon and put it onto that Pokémon. (This counts as evolving "
+                     "that Pokémon.) Shuffle your deck afterward. You can't use this card during your first turn or on a Pokémon that was "
+                     "put into play this turn."}
+
+
+def salvatore_table(trainer, humans=()):
+    """Wooloo Active, put down this turn; the deck: Dubwool with an Ability, Dubwool without one (as 'Plain Dubwool')."""
+    horn = {**mon("Dubwool", 120, stage="Stage1", evolve_from="Wooloo"), "abilities": [{"type": "Ability", "name": "Defiant Horn", "effect": DEFIANT_HORN}]}
+    plain = {**mon("Plain Dubwool", 100, stage="Stage1", evolve_from="Wooloo")}
+    raws = {r["id"]: r for r in (mon("Wooloo"), trainer, horn, plain, mon("Big", 300))}
+    card = lambda i: Card(i, raws[i]["name"], "pokemon")
+    t = Table(ZONES, [[card("Wooloo"), card(trainer["id"]), card("Dubwool"), card("Plain Dubwool")], [card("Big")]], ["A", "B"], 1)
+    w, s, *_ = t.zone(0, "deck")
+    t.move(w, "active")
+    t.move(s, "hand")
+    t.move(t.zone(1, "deck")[0], "active")
+    t.turn, t.humans, t.choices = 3, set(humans), []
+    w.state["in"] = 3
+    return t, Match(t, raws), w, s
+
+
+def test_salvatore_evolves_from_the_deck_even_a_pokemon_put_down_this_turn():
+    """ptcg#23: Salvatore (sv05-160), Wally and Evosoda (8 TCGdex printings): a card from the deck that evolves from 1 of
+    yours goes onto it; Salvatore's only one with no Abilities, even onto a Pokémon put down this turn; Evosoda can't."""
+    from card_deck_tester.battle import Pending
+    t, mt, w, s = salvatore_table(SALVATORE)
+    assert trainers.plan(mt.raw(s)) and trainers.worth(mt, 0, s) > 0
+    trainers.play(mt, 0, s)
+    top = t.zone(0, "active")[0]
+    assert mt.name(top) == "Plain Dubwool" and w.zone != "active"
+    t, mt, w, s = salvatore_table(SALVATORE, humans=[0])
+    with pytest.raises(Pending):
+        trainers.play(mt, 0, s)
+    assert [o["label"] for o in t.pending["options"] if o.get("pick")] == ["Plain Dubwool"]    # Dubwool has an Ability
+    t, mt, w, s = salvatore_table(EVOSODA)
+    assert trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"])) == []    # Wooloo came in this turn
+    w.state["in"] = 1
+    assert len(trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"]))) == 2
