@@ -145,6 +145,10 @@ def test_trainer_plans_cover_all_their_text():
                         "Search your deck for a Pokémon, reveal it, and put it into your hand. Then, shuffle your deck."))
     assert plan(trainer("Lillie's Determination", "Supporter", "Shuffle your hand into your deck. Then, draw 6 cards. "
                         "If you have exactly 6 Prize cards remaining, draw 8 cards instead."))
+    for text in ("Shuffle your hand into your deck. Then, flip a coin. If heads, draw 8 cards. If tails, draw 3 cards.",
+                 "Shuffle your hand into your deck. Flip a coin. If heads, draw 8 cards. If tails, draw 1 card.",
+                 "Shuffle your hand into your deck and flip a coin. If heads, draw 7 cards. If tails, draw 4 cards."):
+        assert plan(trainer("Flip draw", "Supporter", text)), text
     # a piece that isn't known leaves the whole card unplayed
     assert not plan(trainer("Half", "Item", "Draw 2 cards. Your opponent's Active Pokémon is now Asleep."))
     assert not plan(trainer("Stadium", "Stadium", "Once during each player's turn, that player may draw a card."))
@@ -1959,3 +1963,15 @@ def test_black_belts_training_adds_40_to_their_active_ex_this_turn():
         d.marks = 0
         mt.strike(0, mt.attacks(a)[0])
         assert d.marks == 30                            # the next turn: gone
+
+
+DRASNA = trainer("Drasna", "Supporter", "Shuffle your hand into your deck. Then, flip a coin. If heads, draw 8 cards. If tails, draw 3 cards.")
+
+
+def test_drasna_shuffles_the_hand_flips_and_draws_8_or_3():
+    t = game([EMBER] * 14 + [DRASNA] * 12 + [FIRE] * 14, [EMBER] * 20 + [FIRE] * 20, seed=3)
+    i = next(i for i, s in enumerate(t.steps) if "plays Drasna" in s["log"])
+    flips = [o for s in t.steps[i:i + 4] for o in s["ops"] if o["op"] == "flip" and o["label"] == "Drasna"]
+    assert flips and any("shuffles their hand" in s["log"] for s in t.steps[i:i + 3])
+    draws = next(s["log"] for s in t.steps[i:i + 5] if " draws " in s["log"])
+    assert ("8 cards" in draws) == flips[0]["heads"] and ("3 cards" in draws) != flips[0]["heads"], draws

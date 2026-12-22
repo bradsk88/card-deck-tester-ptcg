@@ -181,14 +181,31 @@ def shuffle_draw_n(mt, p, m):
     return int(m.group(1))
 
 
-def do_shuffle_hand_draw(mt, p, m, card):
+def shuffle_hand(mt, p, card):
     t = mt.t
     rest = [x for x in t.zone(p, "hand") if x is not card]
     with t.step(f"{t.names[p]} shuffles their hand ({mt.plural(len(rest), 'card')}) into their deck.", p):
         for x in rest:
             t.move(x, "deck")
         t.shuffle(p)
+
+
+def do_shuffle_hand_draw(mt, p, m, card):
+    shuffle_hand(mt, p, card)
     draw(mt, p, shuffle_draw_n(mt, p, m))
+
+
+def flip_draw_worth(mt, p, m, card):
+    n = (num(m.group(2)) + num(m.group(3) or "0")) // 2
+    return less(draw_worth(mt, p, n, 0), hand_left(mt, p, card) * 0.8) if m.group(1) else draw_worth(mt, p, n, hand_left(mt, p, card))
+
+
+def do_flip_draw(mt, p, m, card):
+    if m.group(1):
+        shuffle_hand(mt, p, card)
+    n = num(m.group(2)) if mt.t.flip(mt.name(card)) else num(m.group(3) or "0")
+    if n:
+        draw(mt, p, n)
 
 
 def discard_cost(m):
@@ -747,6 +764,9 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      do_discard_hand_draw, False),
     (r"Shuffle your hand into your deck\. Then, draw (\d+) cards\.(?: If you have exactly (\d+) Prize cards remaining, draw (\d+) cards instead\.)?",
      lambda mt, p, m, c: less(draw_worth(mt, p, shuffle_draw_n(mt, p, m), 0), hand_left(mt, p, c) * 0.8), do_shuffle_hand_draw, False),
+    (r"(?:(Shuffle your hand into your deck)(?:\. Then, f|\. F| and f)|F)lip a coin\. If heads, draw (a|\d+) (?:more )?cards?\.(?: If tails, "
+     r"draw (a|\d+) (?:more )?cards?\.)?", flip_draw_worth, do_flip_draw, False),
+     # Drasna sv08-173, Gambler, Professor Birch's Observations (hand shuffled first); Picnicker, Roller Skates, Bug Catcher's "more"
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
     (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
     (SEARCH + r" and attach (?:it|them) to this Pokémon\. Then, shuffle your deck\.", attach_self_worth, do_attach_self, False),     # Abilities
