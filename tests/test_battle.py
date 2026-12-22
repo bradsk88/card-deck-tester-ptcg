@@ -80,7 +80,15 @@ def test_a_game_runs_to_a_winner():
 def test_weakness_doubles_damage():
     t = game([EMBER] * 20 + [FIRE] * 20, [SPROUT] * 40)
     hits = [l for l in logs(t) if l.startswith("Embling uses Ember")]
-    assert hits and all(l.endswith("for 60 damage.") for l in hits)
+    assert hits and all(l.endswith("for 60 damage (Fire Weakness ×2).") for l in hits)
+
+
+def test_resistance_takes_its_value_off_and_says_so():
+    tough = mon("Tough", 200, types=("Psychic",), attacks=[])
+    tough["resistances"] = [{"type": "Fire", "value": "-30"}]
+    t = game([EMBER] * 20 + [FIRE] * 20, [tough] * 40)
+    hits = [l for l in logs(t) if l.startswith("Embling uses Ember")]
+    assert hits and all(l.endswith("for 0 damage (Fire Resistance −30).") for l in hits)
 
 
 def test_evolving_keeps_energy_and_damage():

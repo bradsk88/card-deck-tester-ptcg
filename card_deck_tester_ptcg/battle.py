@@ -586,10 +586,19 @@ class Match:
     def adjusted(self, damage, attacker, defender):
         types = set(self.raw(attacker).get("types") or [])
         out = max(0, damage - self.less_damage(attacker, defender, "before")) if damage else damage
-        if damage and any(w.get("type") in types for w in self.raw(defender).get("weaknesses") or []):
-            out *= 2
-        if damage and any(r.get("type") in types for r in self.raw(defender).get("resistances") or []):
-            out = max(0, out - 30)
+        self.why = []                            # "Weakness ×2", "Resistance −30": said after the attack's damage
+        for w in (self.raw(defender).get("weaknesses") or []) if damage else []:
+            if w.get("type") in types:
+                v = str(w.get("value") or "×2")
+                out = out + int(v.strip("+")) if v.startswith("+") else out * 2
+                self.why.append(f"{w['type']} Weakness {v.replace('x', '×')}")
+                break
+        for r in (self.raw(defender).get("resistances") or []) if damage else []:
+            if r.get("type") in types:
+                v = abs(int(str(r.get("value") or "-30").replace("−", "-")))
+                out = max(0, out - v)
+                self.why.append(f"{r['type']} Resistance −{v}")
+                break
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
         if out and guard and guard[0] == self.t.turn:
             out = 0 if guard[1] is None else max(0, out - guard[1])
@@ -1082,11 +1091,12 @@ class Match:
                     pass
             coin = []                                   # the coin of "Flip a coin. If tails, this attack does nothing."
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: coin.append(t.flip(atk.get("name", ""))) or coin[-1]), a, d)
+            why = f" ({', '.join(self.why)})" if dmg is not None and self.why else ""
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
             if atk.get("damage"):
                 spot["n"] = dmg                         # after Weakness and Resistance, in a circle on its spotlight
             note = "" if effect_played(atk) else " (only its damage: this app can't play the rest of this attack yet)"
-            with t.step(f"for {dmg} damage{note}."):
+            with t.step(f"for {dmg} damage{why}{note}."):
                 if dmg:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
