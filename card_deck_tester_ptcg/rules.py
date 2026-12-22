@@ -2,7 +2,9 @@
 are pure (no I/O) so they can be tested with hand-built card JSON. Cards these defaults read
 wrongly are fixed in `overrides.py`."""
 
+import json
 import re
+from pathlib import Path
 
 from card_deck_tester.model import (AllMust, Card, CardGroup, CardSort, CardRules, Condition, Cost, Limit, OpeningHand, Provides, Requirement,
                                     Route, Section, Selector, Tally, Want)
@@ -13,11 +15,10 @@ TYPE_SYMBOL = {
 }
 SYMBOL_TYPE = {v: k for k, v in TYPE_SYMBOL.items()}
 
-# Owner groups: every "X's" prefix on a Pokémon name in TCGdex sv01-me06 (5,144 cards, 2026-12-19).
-# Text only matches these exact names, so wording around them ("Basic Hop's Pokémon", "Benched N's
-# Pokémon") can't invent a group. A new set's group goes here; `corpus.py` reports any that's missing.
-GROUPS = ("Team Rocket's", "N's", "Hop's", "Iono's", "Cynthia's", "Ethan's", "Lillie's", "Marnie's", "Erika's",
-          "Larry's", "Steven's", "Arven's", "Misty's")
+# Owner groups: every "X's" prefix on 3 or more Pokémon names in all of TCGdex, in groups.json (made by
+# `python -m card_deck_tester_ptcg.corpus --groups`; run it when a new set comes out). Text only matches these
+# exact names, so wording around them ("Basic Hop's Pokémon", "Benched N's Pokémon") can't invent a group.
+GROUPS = tuple(json.loads((Path(__file__).parent / "groups.json").read_text(encoding="utf-8")))
 GROUP_REF = re.compile(r"(?<![\w'])(" + "|".join(re.escape(g) for g in sorted(GROUPS, key=len, reverse=True))
                        + r") Pok[ée]mon")
 NAME_PREFIX = re.compile(r"^(.+?'s) ")

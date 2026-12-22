@@ -7,7 +7,7 @@ import os
 import pytest
 
 from card_deck_tester_ptcg import corpus, overrides
-from card_deck_tester_ptcg.rules import (LIMITS, SECTIONS, energy_provides, group_refs, group_tag, named_refs, play_condition_refs, play_requirement, resource_label,
+from card_deck_tester_ptcg.rules import (GROUPS, LIMITS, SECTIONS, energy_provides, group_refs, group_tag, named_refs, play_condition_refs, play_requirement, resource_label,
                                          to_card, to_rules)
 
 
@@ -148,6 +148,17 @@ def test_corpus_check():
              trainer("t-2", "Boss's Orders", "Switch in 1 of your opponent's Benched Pokémon.")]
     assert corpus.check(cards) == ["Pokémon name prefix \"Gary's\" isn't in GROUPS: Gary's Eevee",
                                    "\"Gary's Pokémon\" in text isn't a known group: Gary's Order"]
+
+
+def test_groups_come_from_the_card_data():
+    """GROUPS is groups.json: every "X's" prefix on 3+ Pokémon names in TCGdex (corpus.derive_groups), old sets too."""
+    cards = ([pokemon(f"a-{i}", f"Team Aqua's {n}") for i, n in enumerate(["Carvanha", "Sharpedo", "Kyogre ex"])]
+             + [pokemon("l-1", "Lt. Surge's Raichu"), pokemon("l-2", "Lt. Surge’s Pikachu"), pokemon("l-3", "Lt. Surge's Magnemite"),
+                pokemon("x-1", "Ash's Pikachu"), trainer("t-1", "Boss's Orders", ""), trainer("t-2", "Boss's Orders", ""),
+                trainer("t-3", "Boss's Orders", "")])
+    assert corpus.derive_groups(cards) == ["Lt. Surge's", "Team Aqua's"]
+    assert {"Team Rocket's", "N's", "Iono's", "Team Aqua's", "Team Magma's", "Brock's"} <= set(GROUPS)
+    assert "group:team-aqua" in to_card(pokemon("a-9", "Team Aqua's Mightyena")).tags
 
 
 @pytest.mark.skipif(not os.environ.get("PTCG_CORPUS"), reason="set PTCG_CORPUS to a folder of TCGdex card JSON")
