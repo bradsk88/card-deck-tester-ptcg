@@ -4,7 +4,7 @@ wrongly are fixed in `overrides.py`."""
 
 import re
 
-from card_deck_tester.model import (AllMust, Card, CardRules, Condition, Cost, Limit, OpeningHand, Provides, Requirement,
+from card_deck_tester.model import (AllMust, Card, CardGroup, CardSort, CardRules, Condition, Cost, Limit, OpeningHand, Provides, Requirement,
                                     Route, Section, Selector, Tally, Want)
 
 TYPE_SYMBOL = {
@@ -24,6 +24,10 @@ NAME_PREFIX = re.compile(r"^(.+?'s) ")
 STAGES = {"Basic": "basic", "Stage1": "stage1", "Stage2": "stage2"}
 
 SECTIONS = [Section("pokemon", "Pokémon"), Section("trainer", "Trainers"), Section("energy", "Energy")]
+# The collection's Sort and Group choices (attrs set by to_card); Group by type puts an Energy under what it provides
+COLLECTION_SORTS = [CardSort("hp", "HP"), CardSort("max_damage", "Max damage")]
+COLLECTION_GROUPS = [CardGroup("type_names", "Type", order=list(TYPE_SYMBOL) + ["Dragon", "Colorless"]),
+          CardGroup("stage", "Stage", order=["Basic", "Stage1", "Stage2"], names={"Stage1": "Stage 1", "Stage2": "Stage 2"})]
 POKEMON = Selector.of(tags=["pokemon"])
 LIMITS = [
     Limit("Deck has {have} cards; it must have exactly 60.", min=60, max=60),
@@ -159,6 +163,15 @@ def to_card(raw):
         if name.startswith("Radiant "):
             tags.add("radiant")
         attrs["types"] = {TYPE_SYMBOL[t] for t in raw.get("types") or [] if t in TYPE_SYMBOL}
+        attrs["type_names"] = list(raw.get("types") or [])   # Colorless and Dragon too, for Group by type
+        if raw.get("stage"):
+            attrs["stage"] = raw["stage"]
+        if str(raw.get("hp") or "").isdigit():
+            attrs["hp"] = int(raw["hp"])
+        # The most printed damage of its attacks: "30+" and "20×" count as 30 and 20
+        damage = [int(m.group()) for a in raw.get("attacks") or [] if (m := re.match(r"\d+", str(a.get("damage") or "")))]
+        if damage:
+            attrs["max_damage"] = max(damage)
         if group_of(name):
             tags.add(group_tag(group_of(name)))
     elif category == "Trainer":
@@ -170,6 +183,8 @@ def to_card(raw):
         if is_basic_energy(raw):
             tags.add("basic-energy")
         attrs["types"] = energy_provides(raw)
+        if len(attrs["types"]) < len(SYMBOL_TYPE):   # one that provides every type is in no type's group
+            attrs["type_names"] = sorted(SYMBOL_TYPE[t] for t in attrs["types"] if t in SYMBOL_TYPE)
     if "ACE SPEC" in (raw.get("rarity") or ""):
         tags.add("ace-spec")
 

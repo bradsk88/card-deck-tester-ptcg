@@ -197,7 +197,7 @@ def test_to_card():
                  "image": "https://img/x", "localId": "1", "set": {"id": "sv1", "name": "Set One"}})
     assert c.section == "pokemon"
     assert c.tags == {"pokemon", "basic", "group:team-rocket"}
-    assert c.attrs == {"types": {"D"}}
+    assert c.attrs == {"types": {"D"}, "type_names": ["Darkness"], "stage": "Basic", "hp": 70}
     assert c.image == "https://img/x/low.webp" and c.image_large == "https://img/x/high.webp"
     assert c.subtitle == "Set One · 1"
     assert to_card({"id": "x", "name": "Brief row"}).section == "other"
@@ -249,3 +249,16 @@ def test_tallies_count_pokemon_by_stage():
              to_card({"id": "d", "name": "Basic Metal Energy", "category": "Energy", "energyType": "Normal"})]
     assert tallies(list(zip(cards, [4, 2, 2, 10])), TALLIES) == [
         {"label": "Basic", "count": 4}, {"label": "Stage 1", "count": 2}, {"label": "Stage 2", "count": 2}]
+
+
+def test_to_card_gives_the_collection_hp_max_damage_stage_and_type_names():
+    from card_deck_tester_ptcg import PokemonTCG, rules
+    raw = {"id": "x-1", "name": "Snorlax", "category": "Pokemon", "stage": "Stage1", "hp": 150, "types": ["Colorless"],
+           "attacks": [{"name": "Thump", "damage": "30+"}, {"name": "Body Slam", "damage": "120"}, {"name": "Yawn"}]}
+    a = rules.to_card(raw).attrs
+    assert (a["hp"], a["max_damage"], a["stage"], a["type_names"]) == (150, 120, "Stage1", ["Colorless"])
+    assert "max_damage" not in rules.to_card({**raw, "attacks": [{"name": "Yawn"}]}).attrs
+    fire = rules.to_card({"id": "e", "name": "Basic Fire Energy", "category": "Energy", "energyType": "Normal"}).attrs
+    assert fire["type_names"] == ["Fire"] and "hp" not in fire
+    assert [s.label for s in PokemonTCG.sorts] == ["HP", "Max damage"]
+    assert [(g.label, g.attr) for g in PokemonTCG.groups] == [("Type", "type_names"), ("Stage", "stage")]

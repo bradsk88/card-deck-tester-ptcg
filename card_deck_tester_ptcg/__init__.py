@@ -12,6 +12,7 @@ class PokemonTCG(Game):
     label = "Pokémon TCG"
     cardhub_game = "pokemon"
     sections = rules.SECTIONS
+    sorts, groups = rules.COLLECTION_SORTS, rules.COLLECTION_GROUPS
     limits = rules.LIMITS
     tallies = rules.TALLIES
     opening_hand = rules.OPENING_HAND
