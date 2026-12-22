@@ -257,7 +257,7 @@ def attack_damage(attack, energy_count, flip):
 
 
 CANT_PLAY = "This app can't play this card yet"
-ABILITY_OFF = "This app can't play Abilities yet"
+ABILITY_OFF = "This app can't play {name} yet"      # the one Ability (Battle-Hardened), not all of them
 REPORT = "https://github.com/bradsk88/card-deck-tester-ptcg/issues/new"
 
 
@@ -1464,7 +1464,7 @@ class Match:
                             f"{self.name(x)} already used {ab.get('name')} this turn" if x.state.get(f"ability{i}") == t.turn else
                             trainers.why_not(self, p, x, pl), short=f"Use {ab.get('name')}")
                     continue
-                add(f"ability:{x.uid}:{i}", f"{ab.get('type') or 'Ability'}: {ab.get('name')}", [x], ABILITY_OFF, short=ab.get("name"),
+                add(f"ability:{x.uid}:{i}", f"{ab.get('type') or 'Ability'}: {ab.get('name')}", [x], ABILITY_OFF.format(name=ab.get("name") or "this Ability"), short=ab.get("name"),
                     report=report_url(self.raw(x), ab.get("name"), ab.get("effect"), ability=True), report_label="Report missing ability")
         here = self.stadium()
         if here and trainers.stadium_kind(self.raw(here)) == "topdeck" and hand:

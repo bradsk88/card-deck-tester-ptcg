@@ -1176,12 +1176,12 @@ def test_cassiopeia_only_as_the_last_card_in_hand_takes_any_2_cards():
 
 
 def test_an_ability_is_greyed_with_a_report_missing_ability_link():
-    """Abilities aren't played yet (dev, 2026-12-21): each Pokémon's, in hand or in play, shows greyed with a link."""
+    """An Ability not played yet (dev, 2026-12-21: name it, not "Abilities"): each Pokémon's, in hand or in play, shows greyed with a link."""
     dragon = {**mon("Miraidon"), "id": "t-mir", "abilities": [{"type": "Ability", "name": "Tandem Unit",
                                                               "effect": "Once during your turn, you may search your deck for up to 2 ..."}]}
     t, mt, a, d = table_with(dragon, mon("Big", 300))
     o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("ability:"))
-    assert o["label"] == "Ability: Tandem Unit" and o["off"] == "This app can't play Abilities yet" and o["uids"] == [a.uid]
+    assert o["label"] == "Ability: Tandem Unit" and o["off"] == "This app can't play Tandem Unit yet" and o["uids"] == [a.uid]
     assert o["report_label"] == "Report missing ability"
     assert "title=Battles%3A%20play%20the%20Ability%20Tandem%20Unit%20%28Miraidon%20%28t-mir%29%29" in o["report"]
 
