@@ -132,7 +132,11 @@ FREE_RETREAT = [(re.compile(pat), whose, test) for pat, whose, test in [
     (r"Your Basic Pokémon in play have no Retreat Cost\.", "all", lambda m, mt, x: mt.is_basic(x)),
 ]]
 STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more damage counters on it, that Pokémon is Knocked Out\.")
-PER_OWN_COUNTER = re.compile(r"This attack does (\d+) more damage for each damage counter on this Pokémon\.")
+# "... for each damage counter on this Pokémon / on <its own name>" (Rage) or "on your opponent's Active Pokémon / the
+# Defending Pokémon" (Mad Bite, Bloodmoon Ursaluna sv06.5-025; Brutal Edge's "Does 10 damage plus 10 more ...")
+THEIR_ACTIVE = ("your opponent's Active Pokémon", "your opponent’s Active Pokémon", "the Defending Pokémon")
+PER_OWN_COUNTER = re.compile(r"(?:This attack does|Does)(?: \d+ damage plus)? (\d+) more damage for each damage counter on "
+                             r"(this Pokémon|your opponent['’]s Active Pokémon|the Defending Pokémon|[A-Z][\w'’. -]*?)\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
 # "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage." (Cross-Cut): a kind the card
 # says (stage, ex/V/EX/GX/VMAX by name, a type), or two with "or"; group 1 the kind, group 2 how much more (see Match.active_is)
@@ -633,7 +637,10 @@ class Match:
             per = int(m.group(1)) * len(self.t.zone(d.owner, "bench"))
             base = base + per if m.group(2) else per
         if m := PER_OWN_COUNTER.search(text):
-            base += int(m.group(1)) * (a.marks // 10)
+            own = m.group(2) == "this Pokémon" or self.name(a).endswith(m.group(2))     # "Dodrio" on Dark Dodrio
+            whose = a if own else d if d is not None and m.group(2) in THEIR_ACTIVE else None
+            if whose is not None:
+                base += int(m.group(1)) * (whose.marks // 10)
         if (m := IF_DAMAGED.search(text)) and d.marks:
             base += int(m.group(1))
         if (m := IF_ACTIVE_IS.search(text)) and self.active_is(d, m.group(1)):

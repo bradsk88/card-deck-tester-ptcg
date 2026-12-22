@@ -1766,3 +1766,19 @@ def test_teal_dance_attaches_from_the_hand_then_draws():
     t.move(t.zone(0, "deck")[0], "hand")
     trainers.use_ability(mt, 0, a, 0)
     assert [mt.name(x) for x in a.attached] == ["Grass Energy"] and len(t.zone(0, "hand")) == 1     # attached, drew 1
+
+
+def test_mad_bite_counts_the_damage_counters_on_their_active():
+    """ptcg#27: Mad Bite (Bloodmoon Ursaluna sv06.5-025); and Rage's own name for 'this Pokémon'."""
+    bite = mon("Ursa", 260, attacks=[("Mad Bite", ["Fire"], "100+", "This attack does 30 more damage for each damage counter on "
+                                      "your opponent's Active Pokémon.")])
+    t, mt, a, d = table_with(bite, mon("Big", 600))
+    assert effect_played(mt.attacks(a)[0])
+    d.marks = 40
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 40 + 100 + 4 * 30
+    rage = mon("Tauros", 100, attacks=[("Rage", ["Fire"], "10+", "Does 10 damage plus 10 more damage for each damage counter on Tauros.")])
+    t, mt, a, d = table_with(rage, mon("Big", 600))
+    a.marks, d.marks = 30, 50
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 50 + 10 + 3 * 10                  # its own counters, not the Defending Pokémon's
