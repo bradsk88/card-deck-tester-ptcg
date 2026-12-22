@@ -1444,6 +1444,35 @@ def test_fermented_juice_heals_1_of_your_pokemon_a_person_picks():
     assert t2.pending["prompt"] == "Choose your Pokémon to heal"
 
 
+def test_fresh_picked_fruit_heals_1_of_your_benched_pokemon_a_person_picks():
+    """ptcg#29: Fresh-Picked Fruit (Tropius sv01-007) and its siblings: 1 of / each of your (Benched) Pokémon, 'Remove N damage
+    counters' too."""
+    fruit = "Heal 60 damage from 1 of your Benched Pokémon."
+    trop = mon("Tropius", 110, attacks=[("Fresh-Picked Fruit", ["Colorless"], "", fruit)])
+    t, mt, a, d = table_with(trop, mon("Big", 300), mine=[FIRE], deck=[mon("Hurt"), mon("Worse")])
+    h1, h2 = t.zone(0, "deck")
+    t.move(h1, "bench"); t.move(h2, "bench")
+    t.mark(h1, 30); t.mark(h2, 90); t.mark(a, 100)
+    mt.attack(0)                                        # worth something with no damage: the AI uses it
+    assert used(t) == ["Fresh-Picked Fruit"] and (h1.marks, h2.marks, a.marks) == (30, 30, 100)   # the most healed, never the Active
+    t, mt, a, d = table_with(trop, mon("Big", 300), mine=[FIRE], deck=[mon("Hurt"), mon("Worse")])
+    h1, h2 = t.zone(0, "deck")
+    t.move(h1, "bench"); t.move(h2, "bench"); t.mark(h1, 30); t.mark(h2, 90)
+    t.humans, t.choices = {0}, [f"in:{h1.uid}"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert (h1.marks, h2.marks) == (0, 90)
+    assert effect_played({"effect": fruit})
+    for text in ("Remove 6 damage counters from 1 of your Benched Pokémon.", "Heal 30 damage from each of your Pokémon.",
+                 "Heal 20 damage from each of your Benched Pokémon.", "Heal 30 damage from 1 of your Pokémon."):
+        assert effect_played({"effect": text}), text
+    t, mt, a, d = table_with(mon("Healer", 100, attacks=[("Wave", ["Colorless"], "", "Heal 30 damage from each of your Pokémon.")]),
+                             mon("Big", 300), mine=[FIRE], deck=[mon("Hurt")])
+    h, = t.zone(0, "deck")
+    t.move(h, "bench"); t.mark(h, 20); t.mark(a, 50)
+    mt.strike(0, mt.attacks(a)[0])
+    assert (h.marks, a.marks) == (0, 20)
+
+
 def test_potion_and_healing_leaves_heal():
     potion = trainer("Potion", "Item", "Heal 30 damage from 1 of your Pokémon.")
     hl = ab_mon("Leafy", "Healing Leaves", "Once during your turn, you may heal 20 damage from your Active Pokémon.")

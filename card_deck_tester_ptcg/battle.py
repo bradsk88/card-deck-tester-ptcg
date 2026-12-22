@@ -51,6 +51,9 @@ DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+) )?Energy from this Pokém
 # Effects on the attacker, the defender or the hands that need no choice (see Match.effects and Match.damage)
 SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
+# Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
+# older cards "Remove N damage counters"
+HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
 GUARD = re.compile(r"During your opponent's next turn, this Pokémon takes (\d+) less damage from attacks \(after applying Weakness and "
                    r"Resistance\)\.")
 # Fly (Squawkabilly sv01-162) and its siblings: no damage (and, with "effects of", no effects) from attacks on this
@@ -226,7 +229,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, GUST_ATTACK,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
@@ -1050,6 +1053,9 @@ class Match:
             worth += 12 * (hand - int(m.group(1) or m.group(2)))
         if m := HEAL_SELF.search(text):
             worth += min(a.marks, int(m.group(1))) * 0.6
+        if m := HEAL_OTHERS.search(text):
+            healed = [min(self.heal_amount(m), y.marks) for y in self.heal_targets(a, m)]
+            worth += (sum(healed) if m.group(3) == "each" else max(healed, default=0)) * 0.6
         if m := SELF_DAMAGE.search(text):
             hurt = int(m.group(1))
             worth -= 100 * prize_value(self.raw(a)) if a.marks + hurt >= self.hp(a) else hurt * 0.7
@@ -1131,6 +1137,14 @@ class Match:
             t.swap(t.zone(o, "active")[0], x)
         return x
 
+    def heal_amount(self, m):
+        return int(m.group(1)) if m.group(1) else 10 * int(m.group(2))
+
+    def heal_targets(self, a, m):
+        """HEAL_OTHERS's damaged Pokémon of `a`'s owner: Benched only, or the Active too."""
+        t = self.t
+        return [y for y in (t.zone(a.owner, "bench") if m.group(4) else t.zone(a.owner, "active") + t.zone(a.owner, "bench")) if y.marks]
+
     def effects(self, a, d, atk, heads=None):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
         already flipped for "If tails, this attack does nothing", which a later "If heads," with no coin of its own
@@ -1143,6 +1157,14 @@ class Match:
         if (m := HEAL_SELF.search(text)) and a.marks:
             with t.step(f"{self.name(a)} heals {min(a.marks, int(m.group(1)))} damage.", a.owner):
                 t.mark(a, max(0, a.marks - int(m.group(1))))
+        if (m := HEAL_OTHERS.search(text)) and (ys := self.heal_targets(a, m)):
+            n = self.heal_amount(m)
+            if m.group(3) == "1":
+                ys = [trainers.pick_in_play(self, a.owner, ys, "Choose your Pokémon to heal", "Heal",
+                                            max(ys, key=lambda y: (min(n, y.marks), y.zone == "active")))]
+            for y in ys:
+                with t.step(f"{t.names[a.owner]} heals {min(n, y.marks)} damage from {self.name(y)}.", a.owner):
+                    t.mark(y, max(0, y.marks - n))
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
             if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)):
