@@ -772,6 +772,52 @@ def test_power_charger_attaches_energy_from_the_deck_to_the_attacker():
     assert len(mt.energies(a)) == had + 2 and [mt.name(x) for x in t.zone(0, "deck")].count("Fire Energy") == 1
 
 
+def test_grass_kagura_attaches_energy_from_the_deck_to_1_of_your_pokemon():
+    """Grass Kagura (Teal Mask Ogerpon sv10-026, ptcg#34) and its siblings (Synthesis, Energy Gift, Trinity Nova): Energy
+    from the deck onto 1 of your Pokémon, or onto yours in any way you like; a person picks the card, then the Pokémon."""
+    from card_deck_tester.battle import Pending
+    grass = energy("Grass")
+    text = "Search your deck for a Basic {G} Energy card and attach it to 1 of your Pokémon. Then, shuffle your deck."
+    oger = mon("Ogerpon", types=("Grass",), attacks=[("Grass Kagura", ["Grass"], "", text)])
+    on = lambda pk: [x.card.name for x in pk.attached]
+
+    def kagura(deck=(grass, NEST, grass)):
+        t, mt, a, d = table_with(oger, mon("Big", 300), deck=[SPROUT, *deck])
+        sprig = next(x for x in t.zone(0, "deck") if x.card.name == "Sprig")
+        t.move(sprig, "bench")
+        return t, mt, a, sprig
+
+    t, mt, a, sprig = kagura()
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert (on(a) + on(sprig)).count("Grass Energy") == 1 and len(t.zone(0, "deck")) == 2
+    t, mt, a, sprig = kagura()
+    g1 = next(x for x in t.zone(0, "deck") if x.card.name == "Grass Energy")
+    t.humans, t.choices = {0}, [f"take:{g1.uid}"]
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose the Pokémon to attach Grass Energy to"
+    assert {o["uids"][0] for o in t.pending["options"]} == {a.uid, sprig.uid}
+    t, mt, a, sprig = kagura()
+    g1 = next(x for x in t.zone(0, "deck") if x.card.name == "Grass Energy")
+    t.humans, t.choices = {0}, [f"take:{g1.uid}", f"onto:{sprig.uid}"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert on(sprig) == ["Grass Energy"] and on(a) == []
+    t, mt, a, sprig = kagura(deck=(NEST, FIRE))
+    t.humans = {0}
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "No Basic {G} Energy in your deck"
+    nova = mon("Arceus VSTAR", attacks=[("Trinity Nova", ["Colorless"], "", "Search your deck for up to 3 basic Energy cards and attach "
+                                          "them to your Pokémon V in any way you like. Then, shuffle your deck.")])
+    t, mt, a, d = table_with(nova, mon("Big", 300), deck=[SPROUT, FIRE, FIRE, FIRE, NEST])
+    sprig = next(x for x in t.zone(0, "deck") if x.card.name == "Sprig")
+    t.move(sprig, "bench")
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert on(a).count("Fire Energy") == 3 and on(sprig) == []      # Sprig isn't a Pokémon V; a VSTAR is
+
+
 def test_a_person_picks_what_a_trainer_s_discard_cost_discards():
     """Earthen Vessel (ptcg#11) and the other 'only if you discard N other cards' Trainers: a person picks each card to
     discard, with no Done before all N; then its search asks as before. The AI keeps discarding what it needs least."""

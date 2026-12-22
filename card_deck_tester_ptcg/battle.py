@@ -102,10 +102,11 @@ BENCH_SEARCH = re.compile(r"Search your deck for (?:up to (\d+)|a|an|(\d+)) (Bas
                           r"onto your Bench\. (?:Then, shuffle your deck|Shuffle your deck afterward)\.")
 # Energy from the discard pile onto your Pokémon, in every wording but those naming one Pokémon or group (214 attacks in TCGdex):
 # group 2/3 the count (up to / exactly; neither: 1), 5/6 its type ({R} or Fire: a basic one), 7 where it goes
+# Where an attack's Energy goes, besides this Pokémon (DISCARD_ATTACH, DECK_ATTACH): a person picks each Pokémon
+_ONTO = (r"1 of your Benched Pokémon|1 of your Pokémon|your Benched Pokémon in any way you like|your Pokémon in any way you like|"
+         r"any of your Pokémon in any way you like|your Pokémon V in any way you like")
 DISCARD_ATTACH = re.compile(r"(?:^|(?<=\. ))Attach (a|an|up to (\d+)|(\d+)) ((?:[Bb]asic )?(?:\{([A-Z])\} |(Grass|Fire|Water|Lightning|Psychic|"
-                            r"Fighting|Darkness|Metal|Fairy|Dragon|Colorless) )?Energy) cards? from your discard pile to (this Pokémon|1 of your "
-                            r"Benched Pokémon|1 of your Pokémon|your Benched Pokémon in any way you like|your Pokémon in any way you like|each of "
-                            r"your Benched Pokémon)\.")
+                            r"Fighting|Darkness|Metal|Fairy|Dragon|Colorless) )?Energy) cards? from your discard pile to (this Pokémon|" + _ONTO + r"|each of your Benched Pokémon)\.")
 # Damage to the other side's Bench (~420 attacks in TCGdex): group 1 how much, 2 to how many (or each), 3 only those already
 # damaged, 4 that much for each damage counter on it (Strike the Sleeper); BENCH_COUNTERS: group 1 counters, 2 how many
 SNIPE = re.compile(r"(?:^|(?<=\. ))(?:This attack (?:also )?does|Does) (\d+) damage to (1|2|3|each) of your opponent's Benched Pokémon"
@@ -214,6 +215,11 @@ SEARCH_KIND = (rf"(?:Pokémon|Evolution Pokémon|Basic Pokémon|[Bb]asic Energy|
                rf"(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Pokémon|(?:[Bb]asic )?(?:\{{[GRWLPFDMNC]\}}|{_TYPES}) Energy)(?: cards?)?")
 HAND_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_KIND}), reveal (?:it|them), and put (?:it|them) into your hand\. "
                          r"Then,? shuffle your deck\.")
+# Energy from your deck onto 1 of your Pokémon, or onto yours in any way you like (Grass Kagura, Teal Mask Ogerpon sv10-026,
+# ptcg#34; Synthesis, Recharge, Trinity Nova): DISCARD_ATTACH's groups, played by its plan from the deck; onto this Pokémon is ATTACH_SEARCH
+DECK_ATTACH = re.compile(r"Search your deck for (a|an|up to (\d+)|(\d+)) ((?:[Bb]asic )?(?:\{([A-Z])\} |(Grass|Fire|Water|Lightning|Psychic|"
+                         r"Fighting|Darkness|Metal|Fairy|Dragon|Colorless) )?Energy) cards? and attach (?:it|them) to (" + _ONTO + r")\. "
+                         r"(?:Then,? shuffle your deck|Shuffle your deck afterward)\.")
 # Cards from your deck attached to the attacker (Power Charger, Bewear sv06.5-079, ptcg#33), the way the Ability that does it is
 # played (trainers.do_attach_self): group 1 how many (None: 1), group 2 the kind
 ATTACH_SEARCH = re.compile(rf"Search your deck for (?:up to (\d+)|a|an) ({SEARCH_KIND}) and attach (?:it|them) to this Pokémon\. "
@@ -244,7 +250,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, GUST_ATTACK,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
@@ -1063,6 +1069,8 @@ class Match:
             worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
         if m := DISCARD_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m))
+        if m := DECK_ATTACH.search(text):
+            worth += 12 * len(self.discard_attach_plan(a, m, zone="deck"))
         if m := HAND_SEARCH.search(text):
             worth += 10 * (trainers.hand_worth(self, p, self._search(m), None) or 0)
         if (m := ATTACH_SEARCH.search(text)) and (test := trainers.kind_test(self, m.group(2))):
@@ -1233,6 +1241,13 @@ class Match:
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:
                     t.attach(e, pk)
+        if m := DECK_ATTACH.search(text):
+            plan = self.discard_attach_plan(a, m, ask=True, zone="deck")
+            with t.step(f"{t.names[a.owner]} searches their deck and attaches "
+                        f"{', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan) or 'nothing'}.", a.owner):
+                for e, pk in plan:
+                    t.attach(e, pk)
+                t.shuffle(a.owner)
         if plan := self.snipe_plan(a, text, ask=True):
             for x, dmg in plan:
                 with t.step(f"{self.name(a)} does {dmg} damage to {self.name(x)} on the Bench.", a.owner):
@@ -1281,17 +1296,21 @@ class Match:
                 bench = bench[:k]
         return [(x, dmg(x)) for x in bench]
 
-    def discard_attach_plan(self, a, m, ask=False):
-        """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m`, `a` attacking: each
+    def discard_attach_plan(self, a, m, ask=False, zone="discard"):
+        """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m` (`zone` "deck": from the
+        deck, for DECK_ATTACH; a person sees the whole deck and may take none), `a` attacking: each
         card where it brings an attack closest, one Pokémon only for \"1 of your\", one each for \"each of\". With `ask`,
         a person playing that side picks each Pokémon (the Energy is then the one that helps it most)."""
         t, p = self.t, a.owner
         sym = m.group(5) or TYPE_SYMBOL.get(m.group(6) or "")
         basic = bool(sym or m.group(6)) or "asic" in m.group(4)     # "a Fire Energy card": a basic one
-        pool = [x for x in t.zone(p, "discard") if self.raw(x).get("category") == "Energy"
+        place, among = ("your deck", list(t.zone(p, "deck"))) if zone == "deck" else ("your discard pile", list(t.zone(p, "discard")))
+        pool = [x for x in t.zone(p, zone) if self.raw(x).get("category") == "Energy"
                 and (not basic or trainers.is_basic_energy(self.raw(x))) and (not sym or sym in energy_provides(self.raw(x)))]
         where, bench = m.group(7), list(t.zone(p, "bench"))
         onto = [a] if where == "this Pokémon" else bench if "Benched" in where else t.zone(p, "active") + bench
+        if "Pokémon V" in where:       # Trinity Nova: VMAX, VSTAR and V-UNION are Pokémon V too
+            onto = [x for x in onto if re.search(r" V(?:MAX|STAR|-UNION)?$", self.name(x))]
         extra = {}     # what the plan has put on each so far
 
         def gain(e, pk):
@@ -1303,7 +1322,7 @@ class Match:
         each = where.startswith("each")
         person = ask and p in t.humans
         if person and not pool and onto:             # nothing to attach: still shown, the discard pile greyed, and an OK
-            trainers.choose_cards(self, p, [], 1, "", among=list(t.zone(p, "discard")), kind=f"{m.group(4)} card", place="your discard pile")
+            trainers.choose_cards(self, p, [], 1, "", among=among, kind=f"{m.group(4)} card", place=place)
         for i in range(len(bench) if each else int(m.group(2) or m.group(3) or 1)):
             cands = [bench[i]] if each else onto
             if not pool or not cands:
@@ -1311,8 +1330,9 @@ class Match:
             e, pk = max(((e, pk) for e in pool for pk in cands), key=lambda c: gain(*c))
             if person:                                # a person picks the Energy card, then (of more than one) the Pokémon
                 got = trainers.choose_cards(self, p, pool, 1, f"Choose {'an' if m.group(4)[:1] in 'AEIOU' else 'a'} {m.group(4)} card from "
-                                            f"your discard pile to attach{f' to {self.name(cands[0])}' if len(cands) == 1 else ''}",
-                                            exact=not m.group(2), place="your discard pile")
+                                            f"{place} to attach{f' to {self.name(cands[0])}' if len(cands) == 1 else ''}",
+                                            exact=zone == "discard" and not m.group(2), place=place,
+                                            among=among if zone == "deck" else None, kind=f"{m.group(4)} card" if zone == "deck" else None)
                 if not got:
                     break
                 e = got[0]
