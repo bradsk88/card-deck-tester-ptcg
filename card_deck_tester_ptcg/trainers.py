@@ -45,12 +45,12 @@ def none_found(kind):
     return kind, f"{'an' if kind[:1] in 'AEIOU' else 'a'} {kind}"
 
 
-def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None, exact=False):
+def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None, exact=False, place="your deck"):
     """Up to `n` of `cards` for `p` to take: a person picks them one at a time from pictures of them (one per card,
     not per copy or printing), Done stopping early; the AI takes `ai` (default: `pick`). A search that finds nothing
     (`cards` empty, `among` the cards it looked through, `kind` what it looked for, e.g. 'Supporter card') still
     shows a person those cards, none of them one to take, and an OK: they learn it as they make the move. `exact`: all
-    `n` must be taken (a cost), so there's no Done."""
+    `n` must be taken (a cost), so there's no Done. `place`: where a search that found nothing looked."""
     t = mt.t
     if p not in t.humans:
         return pick(mt, p, cards, n) if ai is None else ai
@@ -61,7 +61,7 @@ def choose_cards(mt, p, cards, n, prompt, ai=None, among=None, kind=None, exact=
             firsts.setdefault(mt.name(x), x)
         opts = [{"id": f"take:{x.uid}", "label": mt.name(x), "uids": [x.uid], "pick": True, "off": f"Not {one}"}
                 for x in firsts.values()]
-        t.choose(p, f"No {name} in your deck", opts + [{"id": "done", "label": "OK", "uids": []}])
+        t.choose(p, f"No {name} in {place}", opts + [{"id": "done", "label": "OK", "uids": []}])
         return []
     got, left = [], list(cards)
     while left and len(got) < n:

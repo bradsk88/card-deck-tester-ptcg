@@ -1273,15 +1273,26 @@ class Match:
 
         plan = []
         each = where.startswith("each")
+        person = ask and p in t.humans
+        if person and not pool and onto:             # nothing to attach: still shown, the discard pile greyed, and an OK
+            trainers.choose_cards(self, p, [], 1, "", among=list(t.zone(p, "discard")), kind=f"{m.group(4)} card", place="your discard pile")
         for i in range(len(bench) if each else int(m.group(2) or m.group(3) or 1)):
             cands = [bench[i]] if each else onto
             if not pool or not cands:
                 break
             e, pk = max(((e, pk) for e in pool for pk in cands), key=lambda c: gain(*c))
-            if ask and len(cands) > 1 and (c := t.choose(p, "Choose the Pokémon to attach an Energy card from your discard pile to", [
-                    {"id": f"onto:{x.uid}", "label": f"Attach to {self.name(x)}", "short": "Attach here", "uids": [x.uid]} for x in cands])):
-                pk = t.pieces[int(c.split(":")[1])]
-                e = max(pool, key=lambda e: gain(e, pk))
+            if person:                                # a person picks the Energy card, then (of more than one) the Pokémon
+                got = trainers.choose_cards(self, p, pool, 1, f"Choose {'an' if m.group(4)[:1] in 'AEIOU' else 'a'} {m.group(4)} card from "
+                                            f"your discard pile to attach{f' to {self.name(cands[0])}' if len(cands) == 1 else ''}",
+                                            exact=not m.group(2), place="your discard pile")
+                if not got:
+                    break
+                e = got[0]
+                if len(cands) > 1 and (c := t.choose(p, f"Choose the Pokémon to attach {self.name(e)} to", [
+                        {"id": f"onto:{x.uid}", "label": f"Attach to {self.name(x)}", "short": "Attach here", "uids": [x.uid]} for x in cands])):
+                    pk = t.pieces[int(c.split(":")[1])]
+                else:
+                    pk = cands[0]
             plan.append((e, pk))
             pool.remove(e)
             extra.setdefault(pk.uid, []).append(energy_provides(self.raw(e)))

@@ -834,18 +834,38 @@ def test_a_person_picks_deck_search_cards_one_at_a_time_from_one_picture_per_car
     assert len(trainers.choose_cards(mt, 1, cards, 2, "Choose a card")) == 2     # the AI picks as before
 
 
-def test_a_person_picks_which_benched_pokemon_energy_assist_attaches_to():
+def test_a_person_picks_the_energy_and_the_benched_pokemon_energy_assist_attaches_to():
+    """ptcg#30: Energy Assist (Furfrou) asks a person for the Energy card from the discard pile (no 'Take none': it's
+    'a', not 'up to'), then the Benched Pokémon; with no such Energy there, the discard pile still shows, greyed, and OK."""
     from card_deck_tester.battle import Pending
     on = lambda pk: [x.card.name for x in pk.attached]
-    t, mt, a, ember, pud = discard_attach_table("Attach a Basic Energy card from your discard pile to 1 of your Benched Pokémon.")
+    text = "Attach a Basic Energy card from your discard pile to 1 of your Benched Pokémon."
+    t, mt, a, ember, pud = discard_attach_table(text)
     t.humans = {0}
     with pytest.raises(Pending):
         mt.strike(0, mt.attacks(a)[0])
+    fire, water = t.zone(0, "discard")
+    assert t.pending["prompt"] == "Choose a Basic Energy card from your discard pile to attach"
+    assert [o["id"] for o in t.pending["options"]] == [f"take:{fire.uid}", f"take:{water.uid}"]
+    t, mt, a, ember, pud = discard_attach_table(text)
+    fire, water = t.zone(0, "discard")
+    t.humans, t.choices = {0}, [f"take:{fire.uid}"]
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose the Pokémon to attach Fire Energy to"
     assert {o["uids"][0] for o in t.pending["options"]} == {ember.uid, pud.uid}
-    t, mt, a, ember, pud = discard_attach_table("Attach a Basic Energy card from your discard pile to 1 of your Benched Pokémon.")
-    t.humans, t.choices = {0}, [f"onto:{pud.uid}"]
+    t, mt, a, ember, pud = discard_attach_table(text)
+    fire, water = t.zone(0, "discard")
+    t.humans, t.choices = {0}, [f"take:{fire.uid}", f"onto:{pud.uid}"]
     mt.strike(0, mt.attacks(a)[0])
-    assert on(pud) == ["Water Energy"] and on(ember) == []          # the one picked, with the Energy that helps it
+    assert on(pud) == ["Fire Energy"] and on(ember) == []          # the picks, not the one that helps most (Water)
+    t, mt, a, ember, pud = discard_attach_table(text)
+    for x in list(t.zone(0, "discard")):
+        t.move(x, "deck")
+    t.humans = {0}
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "No Basic Energy in your discard pile"
 
 
 def test_a_stronger_poison_puts_more_counters_on_at_checkup():
