@@ -1433,3 +1433,36 @@ def test_defiant_horn_fires_as_it_evolves():
     t.choices = [f"evolve:{h.uid}:{t.zone(0, 'active')[0].uid}", "skip", "end"]
     mt.human_turn(0)
     assert h.zone == "active" and big.zone == "active"          # declined: nothing switched
+
+
+def test_beset_stops_the_defending_pokemon_retreating_next_turn():
+    """ptcg#22: Beset (Sneasel sv06.5-013) and its siblings (361 TCGdex attack sentences): the Defending Pokémon can't
+    retreat during the other side's next turn ('Can't retreat' on the card, Retreat greyed with why), then it can."""
+    sneasel = mon("Sneasel", attacks=[("Beset", ["Colorless"], "30", "During your opponent's next turn, the Defending Pokémon can't retreat.")])
+    raws = {r["id"]: r for r in (sneasel, FIRE, mon("Big", 300), mon("Next"))}
+    card = lambda i: Card(i, raws[i]["name"], "pokemon")
+    t = Table(ZONES, [[card("Sneasel"), card(FIRE["id"])], [card("Big"), card("Next")]], ["A", "B"], 1)
+    a, e = t.zone(0, "deck")
+    t.move(a, "active")
+    t.attach(e, a)
+    d, nxt = t.zone(1, "deck")
+    t.move(d, "active")
+    t.move(nxt, "bench")
+    t.turn = 3
+    mt = Match(t, raws)
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 30 and "Can't retreat" in d.tags
+    mt.unguard()
+    t.turn = 4                                                  # their turn
+    o = next(o for o in mt.turn_options(1, False, False) if o["id"].startswith("retreat:"))
+    assert o["off"] == "Big can't retreat this turn (Beset)"
+    mt.retreat(1)
+    assert d.zone == "active"
+    mt.unguard()
+    t.turn = 5
+    assert "Can't retreat" not in d.tags and mt.pinned(d) is None
+    for text in ("The Defending Pokémon can’t retreat during your opponent’s next turn.", "Flip a coin. If tails, the Defending Pokémon can't "
+                 "retreat during your opponent's next turn.", "During your opponent's next turn, that Pokémon can't retreat."):
+        assert effect_played({"effect": text}), text
+    assert effect_played({"effect": "Your opponent's Active Pokémon is now Poisoned. During your opponent's next turn, that Pokémon can't retreat."})

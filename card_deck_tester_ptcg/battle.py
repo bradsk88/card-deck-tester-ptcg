@@ -56,6 +56,10 @@ NEXT_TURN = r"(?:[Dd]uring your opponent['’]s next turn)"
 PROTECT = re.compile(rf"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?:{NEXT_TURN}, )?[Pp]revent all (?:(?P<fx>damage from(?: and |—and )"
                      r"effects of(?: |—)attacks done to this Pokémon|effects of attacks, including damage, done to this Pokémon)|damage done "
                      rf"to this Pokémon by attacks)(?: {NEXT_TURN.lower()})?\.")
+# Beset (Sneasel sv06.5-013) and its siblings (361 TCGdex attack sentences): the Defending Pokémon can't retreat during
+# the other side's next turn, some only on heads (or tails)
+PIN = re.compile(rf"(?:^\s*|(?<=\. ))(?:Flip a coin\. )?(?:If (?P<coin>heads|tails), )?(?:{NEXT_TURN}, (?:the Defending|that) Pokémon can['’]t retreat|"
+                 r"(?:[Tt]he Defending|[Tt]hat) Pokémon can['’]t retreat (?:during|until the end of) your opponent['’]s next turn)\.")
 TAILS_NOTHING = re.compile(r"Flip a coin\. If tails, this attack does nothing\.")
 # Cards from the opponent's hand, picked at random (or "without looking"): discarded (KNOCK_OFF) or shuffled into
 # their deck (PILFER), some only on heads; group 1 the coin, group 2 how many ("a", "1", "2")
@@ -129,6 +133,7 @@ CONDITIONS = ("Asleep", "Burned", "Confused", "Paralyzed", "Poisoned")
 LOOKS = {"Asleep": "left", "Paralyzed": "right", "Confused": "upside-down", "Poisoned": "#a64dff", "Burned": "#ff7a1a",
          "Invincible": "shield", "No damage": "shield"}
 TURNED = ("Asleep", "Confused", "Paralyzed")        # a Pokémon has one of these at a time (a new one replaces the old)
+PINNED = "Can't retreat"                           # tag on a Pokémon an attack stops retreating next turn (PIN)
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "The Defending Pokémon
 # is now ...", "This Pokémon is now Asleep.", after a heads or not, one to three of them
@@ -178,7 +183,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, PER_THEIR_BENCH, REVEAL_HAND,
-                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND,
+                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
@@ -786,7 +791,7 @@ class Match:
             return
         a = active[0]
         cost = self.retreat_cost(a)
-        if len(self.energies(a)) < cost or self.stuck(a):
+        if len(self.energies(a)) < cost or self.stuck(a) or self.pinned(a):
             return
         if not self.ready_damage(a):      # it can't attack: send out one that can
             ready = max(bench, key=lambda x: (self.ready_damage(x), self.hp(x) - x.marks))
@@ -951,6 +956,11 @@ class Match:
             with t.step(f"During {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
+        if (m := PIN.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
+            d.state["pinned"] = (t.turn + 1, atk.get("name", ""))
+            t.tag(d, [c for c in d.tags if c != PINNED] + [PINNED])
+            with t.step(f"During {t.names[d.owner]}'s next turn, {self.name(d)} can't retreat.", a.owner):
+                pass
         if (m := DRAW.search(text)) and (n := self.draw_count(a.owner, m)) and t.zone(a.owner, "deck"):
             trainers.draw(self, a.owner, n)
         if (m := STRIKE_DOWN.search(text)) and not self.shielded(d) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
@@ -1052,6 +1062,11 @@ class Match:
         """The Special Condition that stops `piece` attacking and retreating (Asleep, Paralyzed), or None."""
         return next((c for c in ("Asleep", "Paralyzed") if c in piece.tags), None)
 
+    def pinned(self, piece):
+        """The attack that stops `piece` retreating this turn (Beset: PIN), or None."""
+        g = piece.state.get("pinned")
+        return g[1] or "an attack" if g and g[0] >= self.t.turn and PINNED in piece.tags else None
+
     def inflict(self, piece, conds, poison=1):
         """`poison`: the damage counters a new Poison puts on at each Checkup (it replaces a stronger one)."""
         if "Poisoned" in conds:
@@ -1079,6 +1094,9 @@ class Match:
             g = x.state.get("guard")
             if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
                 t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
+            g = x.state.get("pinned")
+            if g and g[0] <= t.turn and PINNED in x.tags:
+                t.tag(x, [c for c in x.tags if c != PINNED])
 
     def cure(self, piece, cond):
         self.t.tag(piece, [c for c in piece.tags if c != cond])
@@ -1246,6 +1264,7 @@ class Match:
             for pk in bench:
                 off = ("You already retreated this turn" if retreated else
                        f"{self.name(a)} is {self.stuck(a)}" if self.stuck(a) else
+                       f"{self.name(a)} can't retreat this turn ({self.pinned(a)})" if self.pinned(a) else
                        f"Retreating needs {self.plural(cost, 'Energy')}" if len(self.energies(a)) < cost else None)
                 paid = f" (discard {self.plural(cost, 'Energy')})" if cost else f" (free: {free})" if free else ""
                 add(f"retreat:{pk.uid}", f"Retreat {self.name(a)} for {self.name(pk)}{paid}", [a, pk], off, group=f"Retreat{paid}")
