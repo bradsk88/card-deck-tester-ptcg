@@ -473,6 +473,29 @@ def test_damage_to_the_other_sides_bench():
     assert mt.strike(0, mt.attacks(a)[0]) and t.winner == 0
 
 
+
+def test_a_person_picks_the_benched_pokemon_an_attack_hits():
+    """Stony Kick (Stonjourner me01-081, ptcg#25) picked its Benched target for the player; so did 2-of counters."""
+    from card_deck_tester.battle import Pending
+    kick = "This attack also does 20 damage to 1 of your opponent's Benched Pokémon. (Don't apply Weakness and Resistance for Benched Pokémon.)"
+    t, mt, a, d, s1, s2 = snipe_table(kick)
+    t.humans, t.choices = {0}, []
+    try:
+        mt.strike(0, mt.attacks(a)[0])
+        assert False, "no choice asked"
+    except Pending:
+        pass
+    assert t.pending["prompt"] == "Choose the Pokémon on B's Bench to do 20 damage to"
+    assert sorted(o["id"] for o in t.pending["options"]) == sorted([f"in:{s1.uid}", f"in:{s2.uid}"])
+    t, mt, a, d, s1, s2 = snipe_table(kick)
+    t.humans, t.choices = {0}, [f"in:{s1.uid}"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert (s1.marks, s2.marks) == (20, 30)                     # not the AI's pick (s2, nearer a Knock Out)
+    t, mt, a, d, s1, s2 = snipe_table("Put 2 damage counters on 2 of your opponent's Benched Pokémon.")
+    t.humans, t.choices = {0}, [f"in:{s1.uid}"]                 # the second has one left to pick: no question
+    mt.strike(0, mt.attacks(a)[0])
+    assert (s1.marks, s2.marks) == (20, 50)
+
 def test_ai_knocks_out_a_damaged_benched_pokemon_with_strike_the_sleeper():
     att = mon("Sneasel", 70, attacks=[("Strike the Sleeper", ["Colorless"], "", "This attack does 20 damage to 1 of your opponent's "
                                        "Benched Pokémon for each damage counter on that Pokémon."), ("Slap", ["Colorless"], "20", None)])

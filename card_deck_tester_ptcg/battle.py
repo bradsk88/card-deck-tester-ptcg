@@ -1158,7 +1158,7 @@ class Match:
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:
                     t.attach(e, pk)
-        if plan := self.snipe_plan(a, text):
+        if plan := self.snipe_plan(a, text, ask=True):
             for x, dmg in plan:
                 with t.step(f"{self.name(a)} does {dmg} damage to {self.name(x)} on the Bench.", a.owner):
                     t.hit(a, x)
@@ -1174,22 +1174,37 @@ class Match:
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
 
-    def snipe_plan(self, a, text):
+    def snipe_plan(self, a, text, ask=False):
         """[(the other side's Benched Pokémon, damage to it)] for SNIPE / BENCH_COUNTERS in `text`: all of them for
-        \"each\", else those it Knocks Out (most Prize cards first), then those it does most damage to."""
+        \"each\", else those it Knocks Out (most Prize cards first), then those it does most damage to. With `ask`, a
+        person playing `a`'s side picks each of the 1, 2 or 3 (Stony Kick, Stonjourner me01-081: ptcg#25)."""
+        t = self.t
         if m := SNIPE.search(text):
             per, many, hurt_only, by_counter = int(m.group(1)), m.group(2), m.group(3), m.group(4)
             dmg = lambda x: per * (x.marks // 10) if by_counter else per
+            what = f"do {per} damage{' for each damage counter on it' if by_counter else ''} to"
         elif m := BENCH_COUNTERS.search(text):
             many, hurt_only, dmg = m.group(2), None, lambda x, n=10 * int(m.group(1)): n
+            what = f"put {self.plural(int(m.group(1)), 'damage counter')} on"
         else:
             return []
-        bench = [x for x in self.t.zone(1 - a.owner, "bench") if not hurt_only or x.marks]
+        bench = [x for x in t.zone(1 - a.owner, "bench") if (not hurt_only or x.marks) and dmg(x)]
         if many != "each":
             left = lambda x: self.hp(x) - x.marks
             bench = sorted(bench, key=lambda x: (dmg(x) >= left(x), prize_value(self.raw(x)) if dmg(x) >= left(x) else 0,
-                                                 min(dmg(x), left(x)), -left(x)), reverse=True)[:int(many)]     # ties: the nearest a Knock Out
-        return [(x, dmg(x)) for x in bench if dmg(x)]
+                                                 min(dmg(x), left(x)), -left(x)), reverse=True)     # ties: the nearest a Knock Out
+            k = min(int(many), len(bench))
+            if ask and a.owner in t.humans:
+                picked = []
+                for i in range(k):
+                    rest = [x for x in bench if x not in picked]
+                    picked.append(trainers.pick_in_play(
+                        self, a.owner, rest, f"Choose the Pokémon on {t.names[1 - a.owner]}'s Bench to {what}"
+                        + (f" ({i + 1} of {k})" if k > 1 else ""), "Hit", rest[0]))
+                bench = picked
+            else:
+                bench = bench[:k]
+        return [(x, dmg(x)) for x in bench]
 
     def discard_attach_plan(self, a, m, ask=False):
         """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m`, `a` attacking: each
