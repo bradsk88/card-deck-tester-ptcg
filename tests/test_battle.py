@@ -948,6 +948,53 @@ def test_a_new_stadium_sends_the_old_one_to_its_owners_discard_pile():
     assert logs(t)[-1] == "B plays Night Two. Academy at Night goes to the discard pile."
 
 
+PLAZA = trainer("Bench Plaza", "Stadium", "Once during each player's turn, that player may search their deck for a Basic Pokémon "
+                "and put it onto their Bench. Then, that player shuffles their deck.")     # Artazon, Lumiose City without their extras
+
+
+def test_a_stadium_each_player_may_use_reads_as_trainer_wording():
+    from card_deck_tester_ptcg import trainers
+    assert trainers.stadium_kind(PLAZA) == "use" and trainers.stadium_plan(PLAZA)
+    assert trainers.stadium_plan(ACADEMY) is None and trainers.stadium_kind(ACADEMY) == "topdeck"
+    turf = trainer("Turf", "Stadium", "Once during each player's turn, that player may search their deck for an Evolution Grass Pokémon, "
+                   "reveal it, and put it into their hand. Then, that player shuffles their deck.")
+    art = trainer("Art", "Stadium", "Once during each player's turn, that player may search their deck for a Basic Pokémon that doesn't "
+                  "have a Rule Box and put it onto their Bench. Then, that player shuffles their deck. (Pokémon ex, Pokémon V, etc. have Rule Boxes.)")
+    assert trainers.stadium_plan(turf) and trainers.stadium_plan(art) and trainers.stadium_plan(FIELD) is None
+
+
+def test_the_ai_plays_a_stadium_it_gains_from_and_uses_it_once_a_turn():
+    """Stadiums in the AI's hand were dead (dev, 2026-12-21: 'teach the computer to play a Stadium ... the same way it handles
+    Items'): it plays one worth using now, never over one of the same name, and each player uses it once a turn."""
+    ex = mon("Big ex", 200)
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[PLAZA, PLAZA, mon("Pal"), ex, mon("Pal")])
+    s1, s2 = t.zone(0, "deck")[:2]
+    t.move(s1, "hand"); t.move(s2, "hand")
+    mt.ai_stadium(0)
+    assert mt.stadium() is s1 and s2 in t.zone(0, "hand") and len(t.zone(0, "bench")) == 1
+    assert "A uses Bench Plaza." in logs(t)
+    mt.ai_stadium(0)                                 # once a turn, and no second copy over the first
+    assert len(t.zone(0, "bench")) == 1 and s2 in t.zone(0, "hand")
+    t.turn += 2
+    mt.ai_stadium(0)
+    assert len(t.zone(0, "bench")) == 2 and s2 in t.zone(0, "hand")
+    t.humans = {1}
+    t.turn += 1
+    opts = {o["id"]: o for o in mt.turn_options(1, False, False)}
+    assert opts["stadiumuse"]["label"] == "Use Bench Plaza" and not opts["stadiumuse"].get("off")   # B's deck is empty: a person's search still opens (none found), as with Nest Ball
+
+
+def test_a_person_uses_the_stadium_in_play_once_a_turn():
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[PLAZA, mon("Pal"), mon("Pal")])
+    t.humans = {0}
+    s, = [x for x in t.zone(0, "deck") if mt.name(x) == "Bench Plaza"]
+    mt.play_stadium(1, s)                             # B's Stadium: A may use it too
+    t.choices = ["stadiumuse", *[f"take:{x.uid}" for x in t.zone(0, "deck")[:1]], "end"]
+    mt.human_turn(0)
+    assert len(t.zone(0, "bench")) == 1
+    assert {o["id"]: o for o in mt.turn_options(0, False, False)}["stadiumuse"]["off"] == "You already used Bench Plaza this turn"
+
+
 def test_a_stadium_this_app_cant_play_is_greyed_with_a_report_link():
     t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[FIELD])
     t.move(t.zone(0, "deck")[0], "hand")
@@ -1568,6 +1615,7 @@ def test_battle_gaps_name_what_test_battles_leave_out():
     assert battle_gaps(FLYING_ENTRY) == []          # played as it is benched
     odd = {**mon("Odd"), "id": "t-odd", "attacks": [{"name": "Riddle", "damage": 10, "effect": "Your opponent tells you a riddle."}]}
     assert [g["text"] for g in battle_gaps(odd)] == ["Riddle: only its damage is played in test battles"]
-    assert [g["text"] for g in battle_gaps(FIELD)] == ["Stadiums aren't played in test battles"]
+    assert [g["text"] for g in battle_gaps(FIELD)] == ["Not played in test battles"]
+    assert battle_gaps(PLAZA) == []                 # the AI plays and uses it (stadium_plan)
     weird = {"id": "t-wi", "name": "Weird Item", "category": "Trainer", "trainerType": "Item", "effect": "Sing a song."}
     assert [g["text"] for g in battle_gaps(weird)] == ["Not played in test battles"]

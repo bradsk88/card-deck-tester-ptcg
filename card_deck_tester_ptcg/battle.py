@@ -6,7 +6,7 @@ benching Basic Pokémon, evolving, one Energy attachment a turn, retreating, att
 Resistance, Knock Outs, Prize cards, and the three ways to win. Attack effects played: coin-flip damage,
 "can't attack during your next turn", and discarding Energy from the attacker.
 Trainers (see trainers.py): Items and one Supporter a turn whose whole text is understood, and Tools that add HP or
-damage, and the Stadiums a person plays (Academy at Night: put a card back on the deck; the AI plays no Stadium).
+damage, and the Stadiums a person plays (Academy at Night: put a card back on the deck; the AI plays a Stadium it gains from using now, trainers.stadium_plan).
 Not played yet: other Trainers, Abilities, other attack effects, Special Conditions.
 
 The AI is greedy: it attacks for a Knock Out if it can, otherwise for the most damage; it puts Energy where it
@@ -266,8 +266,8 @@ def battle_gaps(raw):
             gaps.append({"text": f"{atk.get('name')}: only its damage is played in test battles",
                          "report": report_url(raw, atk.get("name"), atk.get("effect"))})
     kind = raw.get("trainerType")
-    if kind == "Stadium" or kind and not trainers.plan(raw):
-        gaps.append({"text": "Stadiums aren't played in test battles" if kind == "Stadium" else "Not played in test battles",
+    if kind == "Stadium" and not trainers.stadium_plan(raw) or kind and kind != "Stadium" and not trainers.plan(raw):   # the AI uses a Stadium only through its plan
+        gaps.append({"text": "Not played in test battles",
                      "report": report_url(raw, raw.get("name"), raw.get("effect"))})
     return gaps
 
@@ -317,6 +317,7 @@ class Match:
         self.supporter_turn = None
         self.stadium_turn = {}      # player: the turn they last played a Stadium (one a turn)
         self.topdeck_turn = {}      # player: the turn they last used a Stadium's put-a-card-back (once a turn)
+        self.stadium_use = {}       # player: the turn they last used the Stadium in play (trainers.stadium_plan; once a turn)
         self.fuzz = FUZZ
 
     def stadium(self):
@@ -334,6 +335,34 @@ class Match:
             t.played(x)
             t.reveal(x)
         self.stadium_turn[p] = t.turn
+
+    def use_stadium(self, p):
+        """`p` uses the Stadium in play (trainers.stadium_plan) for this turn."""
+        t, here = self.t, self.stadium()
+        with t.step(f"{t.names[p]} uses {self.name(here)}.", p):
+            self.stadium_use[p] = t.turn
+        for (_, _, do, _), m in trainers.stadium_plan(self.raw(here)):
+            do(self, p, m, here)
+
+    def stadium_worth(self, p, x):
+        """What using Stadium `x` this turn is worth to `p` (0 for one with no plan or when it can't be used now)."""
+        pl = trainers.stadium_plan(self.raw(x))
+        return (trainers.worth(self, p, x, pl) or 0) if pl else 0
+
+    def ai_stadium(self, p):
+        """The AI plays the Stadium in its hand worth the most to use now, if that beats the one in play (never one of
+        the same name), then uses the Stadium in play when that is worth something."""
+        t, here = self.t, self.stadium()
+        if self.stadium_turn.get(p) != t.turn:
+            now = self.stadium_worth(p, here) if here and self.stadium_use.get(p) != t.turn else 0
+            best = max(((self.stadium_worth(p, x), x) for x in t.zone(p, "hand") if self.raw(x).get("trainerType") == "Stadium"
+                        and trainers.stadium_kind(self.raw(x)) and not (here and self.name(here) == self.name(x))),
+                       key=lambda vx: vx[0], default=(0, None))
+            if best[1] and best[0] > max(now, 0):
+                self.play_stadium(p, best[1])
+        here = self.stadium()
+        if here and trainers.stadium_plan(self.raw(here)) and self.stadium_use.get(p) != t.turn and self.stadium_worth(p, here) > 0:
+            self.use_stadium(p)
 
     def do_topdeck(self, p):
         """A Stadium's 'put a card from your hand on top of your deck': the person picks the card (or none)."""
@@ -610,6 +639,9 @@ class Match:
                 continue
             self.play_trainers(p, late=False)
             if t.winner is not None or self.bench_basics(p, [x for x in t.zone(p, "hand") if self.is_basic(x)]):
+                return
+            self.ai_stadium(p)
+            if t.winner is not None:
                 return
             self.use_abilities(p)
             if t.winner is not None:
@@ -1318,6 +1350,10 @@ class Match:
         if here and trainers.stadium_kind(self.raw(here)) == "topdeck" and hand:
             add("topdeck", "Put a card from your hand on top of your deck", [here],
                 f"You already used {self.name(here)} this turn" if self.topdeck_turn.get(p) == t.turn else None, short="Put a card back")
+        if here and (pl := trainers.stadium_plan(self.raw(here))):
+            add("stadiumuse", f"Use {self.name(here)}", [here],
+                f"You already used {self.name(here)} this turn" if self.stadium_use.get(p) == t.turn else
+                trainers.why_not(self, p, here, pl), short=f"Use {self.name(here)}")
         if active:
             a = active[0]
             cost, free = self.retreat_cost(a), self.free_retreat(a)
@@ -1359,6 +1395,11 @@ class Match:
                 return self.strike(p, self.attacks(t.zone(p, "active")[0])[int(ids[0])])
             if kind == "topdeck":
                 self.do_topdeck(p)
+                continue
+            if kind == "stadiumuse":
+                self.use_stadium(p)
+                if t.winner is not None:
+                    return True
                 continue
             x = t.pieces[int(ids[0])]
             pk = t.pieces[int(ids[1])] if len(ids) > 1 and kind != "ability" else None

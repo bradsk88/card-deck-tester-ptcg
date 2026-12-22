@@ -83,9 +83,22 @@ def count(word):
     return 1 if word in ("a", "an", "another") else int(word)
 
 
+RULE_BOX = re.compile(r"(?:\bex|[ -](?:EX|GX|V|VMAX|VSTAR|V-UNION)|\bPrism Star|◇)$")
+REMINDER = re.compile(r"\s*\(Pokémon ex, [^)]*have Rule Boxes\.\)")
+
+
 def kind_test(mt, kind):
     """A test for the cards a search names, e.g. 'Basic Energy cards', 'Evolution Pokémon'. None if not understood."""
     kind = re.sub(r"\bcards?$", "", kind).strip()
+    if m := re.fullmatch(r"(.+?) that doesn't have a Rule Box", kind):        # Artazon: not ex, V, GX, ...
+        base = kind_test(mt, m.group(1))
+        return base and (lambda x: base(x) and not RULE_BOX.search(mt.name(x)))
+    if " or " in kind:                                    # "Basic Lightning Pokémon or Basic Dragon Pokémon"
+        tests = [kind_test(mt, k) for k in kind.split(" or ")]
+        return None if None in tests else (lambda x: any(f(x) for f in tests))
+    if m := re.fullmatch(rf"Evolution (?:\{{([{SYMBOLS}])\}}|({'|'.join(TYPE_SYMBOL)})) Pokémon", kind):   # Turffield Stadium
+        sym = m.group(1) or TYPE_SYMBOL[m.group(2)]
+        return lambda x: mt.is_pokemon(x) and not mt.is_basic(x) and sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []}
     if kind == "":                                        # "up to 2 cards": any
         return lambda x: True
     if kind == "Pokémon":
@@ -704,10 +717,30 @@ STADIUMS = [  # (pattern, kind): what a Stadium in play lets each player do on t
 ]
 
 
+STADIUM_ONCE = re.compile(r"Once during each player[’']s turn, (?:if ([^,]+), )?(?:that player|he or she|they) may (\w)(.*)", re.S)
+YOU = [(r"\b(?:that player|he or she|they)\b(?! (?:played|discarded))", "you"), (r"\b(?:their|his or her)\b(?= (?:hand|deck|discard|Active|Benched|Bench|Pokémon|turn))", "your"),
+       (r"\byou (shuffle|search|reveal|put|draw|discard|attach|heal|switch|look)(?:e?s)\b", r"you \1"), (r"\byou does\b", "you do"),
+       (r"\byou has\b", "you have"), (r"\b(?:Then|If you do), you (shuffle|search|draw)\b", lambda m: m.group(0).replace("you ", ""))]
+
+
+def stadium_plan(raw):
+    """The plan (as `plan`) of a Stadium every player may use once a turn ("Once during each player's turn, [if ...,] that
+    player may ...": Artazon, Turffield Stadium) when the rest, said to "you", is Trainer wording this app plays; else None."""
+    m = STADIUM_ONCE.fullmatch((raw.get("effect") or "").strip())
+    if not m:
+        return None
+    text = (f"{m.group(1)[:1].upper()}{m.group(1)[1:]}. " if m.group(1) else "") + m.group(2).upper() + m.group(3)
+    for pat, to in YOU:
+        text = re.sub(pat, to, text)
+    text = re.sub(r"(?<=[.!] )you\b|^you\b", "You", text)
+    return plan({"id": f"{raw.get('id')}#stadium", "effect": text})
+
+
 def stadium_kind(raw):
-    """The STADIUMS kind covering all of a Stadium's text, or None if this app can't play it yet."""
+    """The STADIUMS kind covering all of a Stadium's text ("use": one stadium_plan reads), or None if this app can't
+    play it yet."""
     text = (raw.get("effect") or "").strip()
-    return next((kind for pat, kind in STADIUMS if pat.fullmatch(text)), None)
+    return next((kind for pat, kind in STADIUMS if pat.fullmatch(text)), None) or ("use" if stadium_plan(raw) else None)
 
 
 _plans = {}
@@ -718,7 +751,7 @@ def plan(raw):
     """[(effect, match)] covering all of a Trainer's text, or None if some of it isn't played."""
     key = raw.get("id")
     if key not in _plans:
-        text, out = (raw.get("effect") or "").strip(), []
+        text, out = REMINDER.sub("", (raw.get("effect") or "")).strip(), []
         if raw.get("trainerType") == "Tool":
             out = [((pat, kind), m) for pat, kind in TOOLS if (m := pat.fullmatch(text))]
         else:
