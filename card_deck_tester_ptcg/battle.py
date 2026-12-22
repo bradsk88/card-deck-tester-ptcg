@@ -341,6 +341,11 @@ def missing(cost, energies):
 FUZZ = 0.15
 
 
+def run(table, raws):
+    """One test battle on `table` from the cards' TCGdex entries {id: raw} (Game.run_battle: also in a worker process)."""
+    Match(table, raws).play()
+
+
 class Match:
     def __init__(self, table, raws):
         self.t, self.raws = table, raws

@@ -64,10 +64,13 @@ class PokemonTCG(Game):
         return "Practice target", ([Card(battle.TARGET, "Practice target", "pokemon")]
                                    + [Card(battle.PRIZE, "Prize card", "trainer") for _ in range(battle.PRIZES)])
 
+    run_battle = staticmethod(battle.run)
+
+    async def battle_data(self, cards):
+        return {c.id: battle.SOLO_RAWS.get(c.id) or await self.tcgdex.card(c.id) for c in cards}
+
     async def play_battle(self, table):
-        cards = {x.card.id: x.card for x in table.pieces.values()}.values()
-        raws = {c.id: battle.SOLO_RAWS.get(c.id) or await self.tcgdex.card(c.id) for c in cards}
-        battle.Match(table, raws).play()
+        battle.run(table, await self.battle_data({x.card.id: x.card for x in table.pieces.values()}.values()))
 
     async def battle_gaps(self, card):
         raw = await self.tcgdex.card(card.id)
