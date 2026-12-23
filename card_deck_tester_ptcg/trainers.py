@@ -594,7 +594,8 @@ def do_switch_out(mt, p, m, card):
     t, o = mt.t, 1 - p
     if not t.zone(o, "bench") or not t.zone(o, "active"):
         return
-    b = switch_pick(mt, o)          # the opponent picks their best
+    b = pick_in_play(mt, o, t.zone(o, "bench"), "Choose your new Active Pokémon", "Make Active",     # the opponent picks: you, when it's you
+                     None if o in t.humans else switch_pick(mt, o))
     with t.step(f"{t.names[o]} switches {mt.name(t.zone(o, 'active')[0])} out for {mt.name(b)}.", o):
         t.swap(t.zone(o, "active")[0], b)
 
@@ -781,7 +782,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (EVOLVE_SEARCH, evolve_search_worth, do_evolve_search, False),
     (r"Switch in 1 of your opponent's Benched Pokémon to the Active Spot\.|Switch 1 of your opponent's Benched Pokémon with their Active Pokémon\.",
      gust_worth, do_gust, True),
-    (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)", ZERO, do_switch_out, False),
+    (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)"     # Ryme, Sabrina
+     r"|Your opponent switches (?:their|his or her) Active Pokémon with 1 of (?:their|his or her) Benched Pokémon\.", ZERO, do_switch_out, False),  # Repel, Pokémon Circulator
     (r"Shuffle up to (\d+) in any combination of Pokémon and Basic Energy cards from your discard pile into your deck\.", rod_worth, do_rod, False),
     (r"Your opponent discards cards from their hand until they have (\d+) cards in their hand\.", trim_worth, do_trim, False),
     (BOOST, boost_worth, do_boost, True),

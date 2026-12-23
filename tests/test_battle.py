@@ -1250,6 +1250,21 @@ def test_switch_boss_and_generator_are_yours_to_play_and_to_choose():
     assert not trainers.playable(mt, 0, t.zone(0, "hand")[0])
     o = next(o for o in mt.turn_options(0, False, False) if o["id"].startswith("trainer:"))
     assert o["off"] == "No Benched Pokémon to switch in" and "note" not in o
+    # Ryme against a person (ptcg#36): they choose their new Active, not the AI for them; with one on the Bench it just goes in
+    ryme = trainer("Ryme", "Supporter", "Draw 3 cards. Switch out your opponent's Active Pokémon to the Bench. (Your opponent chooses the new Active Pokémon.)")
+    t, mt = table([ryme], [mon("Me")], [mon("Big", 300), mon("T1", 300), mon("T2", 30)], [mon("D")] * 5)
+    t.humans = {1}
+    with pytest.raises(Pending):
+        trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert t.pending["p"] == 1 and t.pending["prompt"] == "Choose your new Active Pokémon"
+    t, mt = table([ryme], [mon("Me")], [mon("Big", 300), mon("T1", 300), mon("T2", 30)], [mon("D")] * 5)
+    t.humans, t.choices = {1}, [f"in:{next(x for x in t.zone(1, 'bench') if mt.name(x) == 'T2').uid}"]
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert mt.name(t.zone(1, "active")[0]) == "T2"
+    t, mt = table([ryme], [mon("Me")], [mon("Big", 300), mon("T1", 300)], [mon("D")] * 5)
+    t.humans = {1}
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert mt.name(t.zone(1, "active")[0]) == "T1"
     # Boss's Orders when nothing on their Bench can be Knocked Out: a person picks which one comes in
     t, mt = table([BOSS], [mon("Weak")], [mon("Big", 300), mon("T1", 300), mon("T2", 300)])
     assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None and trainers.playable(mt, 0, t.zone(0, "hand")[0])
