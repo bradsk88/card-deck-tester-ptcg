@@ -236,11 +236,24 @@ def test_a_person_picks_their_active_and_bench():
     assert t.zone(0, "bench") == [] and len(t.zone(0, "prizes")) == 6 and t.pending["prompt"] == "Your turn"
 
 
+def test_one_basic_in_the_opening_hand_goes_active_unasked():
+    deck = [EMBER] + [FIRE] * 39
+    for seed in range(1, 40):
+        t = live(deck, deck, [], seed)
+        if sum(x.card.id == "Embling" for x in t.zone(0, "hand") + t.zone(0, "active")) == 1:
+            break
+    assert [x.card.id for x in t.zone(0, "active")] == ["Embling"] and t.pending["prompt"] == "Your turn"
+    assert t.choices == [] and len(t.zone(0, "prizes")) == 6
+
+
 def turn_start(deck_a, deck_b, seed=1):
     """Choices that set up (first Basic Active, empty Bench) and reach seat 0's first turn."""
-    t = live(deck_a, deck_b, [], seed)
-    choices = [t.pending["options"][0]["id"], "done"]
-    return choices, live(deck_a, deck_b, choices, seed)
+    choices = []
+    t = live(deck_a, deck_b, choices, seed)
+    while t.pending["prompt"] in ("Choose your Active Pokémon", "Put Basic Pokémon on your Bench"):     # one Basic asks neither
+        choices.append(t.pending["options"][0]["id"] if t.pending["prompt"].startswith("Choose") else "done")
+        t = live(deck_a, deck_b, choices, seed)
+    return choices, t
 
 
 def test_turn_options_say_why_a_move_is_off():

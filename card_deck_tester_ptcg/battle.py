@@ -774,7 +774,7 @@ class Match:
                     t.draw(p, mulligans[1 - p])
         for p in players:
             basics = sorted((x for x in t.zone(p, "hand") if self.is_basic(x)), key=self.setup_rank)
-            pick = t.choose(p, "Choose your Active Pokémon", [
+            pick = len(basics) > 1 and t.choose(p, "Choose your Active Pokémon", [     # one Basic: it goes Active unasked
                 {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "short": "Make Active", "uids": [x.uid]} for x in basics],
                 unlisted=UNLISTED_ACTIVE)
             first_up = t.pieces[int(pick.split(":")[1])] if pick else basics[0]
@@ -784,7 +784,8 @@ class Match:
                 first_up.state["in"] = 0
             rest = [x for x in basics if x is not first_up]
             if p in t.humans:
-                self.setup_bench(p, rest)
+                if rest:     # none left: no Bench to ask about
+                    self.setup_bench(p, rest)
             else:
                 self.bench_basics(p, rest)
             with t.step(f"{t.names[p]} sets aside {PRIZES} Prize cards.", p):
