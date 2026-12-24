@@ -975,6 +975,12 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"Shuffle up to (\d+) in any combination of Pokémon and Basic Energy cards from your discard pile into your deck\.", rod_worth, do_rod, False),
     (r"Your opponent discards cards from their hand until they have (\d+) cards in their hand\.", trim_worth, do_trim, False),
     (BOOST, boost_worth, do_boost, True),
+    # PlusPower's older wordings as the same boost (BW's "your Pokémon's attacks", Base Set's attached to the Active and
+    # discarded at the turn's end: discarded at once here, its 10 added before Weakness and Resistance; ptcg#49)
+    (r"During this turn, your (Pokémon)[’']s attacks do (\d+) more damage to the Active Pokémon \(before applying Weakness and Resistance\)\.()",
+     boost_worth, do_boost, True),
+    (r"Attach \S+ to your Active (Pokémon)\. At the end of your turn, discard \S+\. If this Pokémon's attack does damage to the Defending "
+     r"Pokémon \(after applying Weakness and Resistance\), the attack does (\d+) more damage to the Defending Pokémon\.()", boost_worth, do_boost, True),
 ]
 EFFECTS = [(re.compile(pat), worth, do, late) for pat, worth, do, late in EFFECTS]
 

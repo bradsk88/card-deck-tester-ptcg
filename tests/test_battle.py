@@ -2341,3 +2341,24 @@ def test_energy_removal_discards_an_energy_attached_to_the_opponents_pokemon():
     trainers.play(mt, 0, card)
     assert not t.zone(1, "active")[0].attached and e in t.zone(1, "discard")
     assert any(s["log"] == "A discards Fire Energy from Embling." for s in t.steps)
+
+
+def test_pluspower_adds_10_to_this_turns_attack():
+    """ptcg#49: PlusPower (base1-84 and BW's bw1-96): 10 more damage to the Defending (Active) Pokémon this turn only."""
+    hitter = mon("Hitter", 100, attacks=[("Punch", ["Fire"], "30", None)])
+    for i, text in enumerate(("Attach PlusPower to your Active Pokémon. At the end of your turn, discard PlusPower. If this Pokémon's attack does "
+                              "damage to the Defending Pokémon (after applying Weakness and Resistance), the attack does 10 more damage to the "
+                              "Defending Pokémon.",
+                              "During this turn, your Pokémon’s attacks do 10 more damage to the Active Pokémon (before applying Weakness and Resistance).")):
+        plus = {**trainer("PlusPower", "Item", text), "id": f"plus-{i}"}
+        t, mt, a, d = table_with(hitter, mon("Big", 600), mine=[FIRE], deck=[plus])
+        card = t.zone(0, "deck")[0]
+        t.move(card, "hand")
+        assert trainers.plan(plus), text
+        trainers.play(mt, 0, card)
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == 40, text
+        t.turn += 2
+        d.marks = 0
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == 30                            # the next turn: gone
