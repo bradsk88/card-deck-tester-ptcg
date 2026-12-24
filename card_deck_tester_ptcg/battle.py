@@ -72,6 +72,10 @@ PROTECT = re.compile(rf"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?
 # the other side's next turn, some only on heads (or tails)
 PIN = re.compile(rf"(?:^\s*|(?<=\. ))(?:Flip a coin\. )?(?:If (?P<coin>heads|tails), )?(?:{NEXT_TURN}, (?:the Defending|that) Pokémon can['’]t retreat|"
                  r"(?:[Tt]he Defending|[Tt]hat) Pokémon can['’]t retreat (?:during|until the end of) your opponent['’]s next turn)\.")
+# Crystal Beam (Misty's Tentacool gym1-57, ptcg#45): on heads, no Energy may be attached to the Defending Pokémon during
+# the other side's next turn
+NO_ATTACH = re.compile(r"(?:^\s*|(?<=\. ))(?:Flip a coin\. )?(?:If (?P<coin>heads|tails), )?[Yy]our opponent can['’]t attach (?:any )?Energy cards? "
+                       r"(?:from (?:his or her|their) hand )?to the Defending Pokémon during (?:his or her|their|your opponent['’]s) next turn\.")
 # Invite and Strike (Mawile sv05-112) and its siblings: the attack first brings 1 of the other side's Benched Pokémon
 # into the Active Spot (the attacker's side picks), some then doing N damage to it (group 1; nothing with no Bench)
 GUST_ATTACK = re.compile(r"(?:^\s*|(?<=\. ))Switch (?:in 1 of your opponent's Benched Pokémon to the Active Spot|1 of your opponent's Benched "
@@ -156,6 +160,7 @@ LOOKS = {"Asleep": "left", "Paralyzed": "right", "Confused": "upside-down", "Poi
          "Invincible": "shield", "No damage": "shield"}
 TURNED = ("Asleep", "Confused", "Paralyzed")        # a Pokémon has one of these at a time (a new one replaces the old)
 PINNED = "Can't retreat"                           # tag on a Pokémon an attack stops retreating next turn (PIN)
+NO_ENERGY = "No Energy"                             # tag on a Pokémon no Energy may be attached to next turn (NO_ATTACH)
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "(The) Defending Pokémon
 # is now ..." (Base Set's has no "The": Weedle base1-69, ptcg#42), "This Pokémon is now Asleep.", after a heads or not, one to three of them
@@ -257,7 +262,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
-                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, GUST_ATTACK,
+                                                            PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
                                                             TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
@@ -1031,7 +1036,7 @@ class Match:
     def attach_energy(self, p):
         t = self.t
         cards = [x for x in t.zone(p, "hand") if self.raw(x).get("category") == "Energy"]
-        targets = t.zone(p, "active") + t.zone(p, "bench")
+        targets = [pk for pk in t.zone(p, "active") + t.zone(p, "bench") if not self.no_attach(pk)]
         if not cards or not targets:
             return
         best = None
@@ -1272,6 +1277,11 @@ class Match:
             t.tag(d, [c for c in d.tags if c != PINNED] + [PINNED])
             with t.step(f"During {t.names[d.owner]}'s next turn, {self.name(d)} can't retreat.", a.owner):
                 pass
+        if (m := NO_ATTACH.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
+            d.state["no_attach"] = (t.turn + 1, atk.get("name", ""))
+            t.tag(d, [c for c in d.tags if c != NO_ENERGY] + [NO_ENERGY])
+            with t.step(f"During {t.names[d.owner]}'s next turn, no Energy can be attached to {self.name(d)}.", a.owner):
+                pass
         if (m := DRAW.search(text)) and (n := self.draw_count(a.owner, m)) and t.zone(a.owner, "deck"):
             trainers.draw(self, a.owner, n)
         if (m := STRIKE_DOWN.search(text)) and not self.shielded(d) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
@@ -1418,6 +1428,11 @@ class Match:
         g = piece.state.get("pinned")
         return g[1] or "an attack" if g and g[0] >= self.t.turn and PINNED in piece.tags else None
 
+    def no_attach(self, piece):
+        """The attack that stops Energy being attached to `piece` this turn (Crystal Beam: NO_ATTACH), or None."""
+        g = piece.state.get("no_attach")
+        return g[1] or "an attack" if g and g[0] >= self.t.turn and NO_ENERGY in piece.tags else None
+
     def inflict(self, piece, conds, poison=1):
         """`poison`: the damage counters a new Poison puts on at each Checkup (it replaces a stronger one)."""
         if "Poisoned" in conds:
@@ -1448,6 +1463,9 @@ class Match:
             g = x.state.get("pinned")
             if g and g[0] <= t.turn and PINNED in x.tags:
                 t.tag(x, [c for c in x.tags if c != PINNED])
+            g = x.state.get("no_attach")
+            if g and g[0] <= t.turn and NO_ENERGY in x.tags:
+                t.tag(x, [c for c in x.tags if c != NO_ENERGY])
 
     def cure(self, piece, cond):
         self.t.tag(piece, [c for c in piece.tags if c != cond])
@@ -1562,7 +1580,8 @@ class Match:
             elif raw.get("category") == "Energy":
                 for pk in in_play:
                     add(f"energy:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk],
-                        "You already attached Energy this turn" if energy_done else None, group="Attach to", short=f"Attach to {self.name(pk)}",
+                        "You already attached Energy this turn" if energy_done else
+                        f"{self.name(pk)} can't have Energy attached this turn ({self.no_attach(pk)})" if self.no_attach(pk) else None, group="Attach to", short=f"Attach to {self.name(pk)}",
                         plain=True)     # what it does is plain to see: most of the card in the hand does it
             elif raw.get("trainerType") == "Tool":
                 known = trainers.plan(raw)

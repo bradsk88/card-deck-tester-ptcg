@@ -2287,3 +2287,37 @@ def test_base_set_energy_retrieval_trades_a_card_for_2_basic_energy():
     trainers.play(mt, 0, card)
     assert [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy", "Fire Energy"]
     assert sorted(mt.name(x) for x in t.zone(0, "discard")) == ["Energy Retrieval", "Fire Energy", "Fire Energy"]
+
+
+def test_crystal_beam_stops_energy_being_attached_to_the_defending_pokemon_next_turn():
+    """ptcg#45: Crystal Beam (Misty's Tentacool gym1-57): on heads, no Energy can be attached to the Defending Pokémon
+    during the other side's next turn ('No Energy' on the card, its Attach greyed with why, the computer attaches elsewhere)."""
+    beam = mon("Tentacool", attacks=[("Crystal Beam", ["Water"], "10", "Flip a coin. If heads, your opponent can't attach Energy cards to "
+                                                                         "the Defending Pokémon during his or her next turn.")])
+    raws = {r["id"]: r for r in (beam, FIRE, mon("Big", 300), mon("Next"))}
+    card = lambda i: Card(i, raws[i]["name"], "pokemon")
+    t = Table(ZONES, [[card("Tentacool"), card(FIRE["id"])], [card("Big"), card("Next"), card(FIRE["id"]), card(FIRE["id"])]], ["A", "B"], 1)
+    a, e = t.zone(0, "deck")
+    t.move(a, "active")
+    t.attach(e, a)
+    d, nxt, f1, f2 = t.zone(1, "deck")
+    t.move(d, "active")
+    t.move(nxt, "bench")
+    t.move(f1, "hand")
+    t.move(f2, "hand")
+    t.turn = 3
+    mt = Match(t, raws)
+    t.flip = lambda *_a, **_k: True
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 10 and "No Energy" in d.tags
+    mt.unguard()
+    t.turn = 4                                                  # their turn
+    offs = {o["id"]: o.get("off") for o in mt.turn_options(1, False, False) if o["id"].startswith("energy:")}
+    assert offs[f"energy:{f1.uid}:{d.uid}"] == "Big can't have Energy attached this turn (Crystal Beam)"
+    assert offs[f"energy:{f1.uid}:{nxt.uid}"] is None
+    mt.attach_energy(1)                                         # the computer: to the Bench
+    assert not d.attached and nxt.attached
+    mt.unguard()
+    t.turn = 5
+    assert "No Energy" not in d.tags and mt.no_attach(d) is None
