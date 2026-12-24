@@ -20,7 +20,7 @@ from urllib.parse import quote, urlencode
 from card_deck_tester.battle import BattleZone
 
 from . import trainers
-from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides
+from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides, is_basic_energy
 from .turns import can_pay
 
 ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
@@ -50,7 +50,10 @@ NOT_CONFUSED_IF = re.compile(r"If this Pokémon isn't Confused, this attack does
 # attack's own coin if it flipped one, else its own; group "name": the one attack it can't use (None: any)
 LOCK = re.compile(r"(?:(?:Flip a coin\. )?(?P<flip>If tails, ))?(?:(?<!If you do, )[Dd]uring your next turn, this Pokémon can't (?:attack|use attacks|use "
                   r"(?P<name>[\w'’ -]+))|this Pokémon can't attack during your next turn)\.")
-DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+) )?Energy from this Pokémon\.")
+# "Discard an Energy from this Pokémon", "Discard 1 Energy card attached to Charmander in order to use this attack" (older
+# wordings name the attacker; a name holds no "."), "Discard a {R} Energy ... or this attack does nothing"
+DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+|\{\w\}) )?Energy(?: cards?)? (?:from|attached to) (?:this Pokémon|[A-Z][^.{}]*?)"
+                     r"(?: in order (?:to )?use this attack| or this attack does nothing)?\.")
 # Effects on the attacker, the defender or the hands that need no choice (see Match.effects and Match.damage)
 SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
@@ -880,12 +883,19 @@ class Match:
         t, text = self.t, atk.get("effect") or ""
         if m := DISCARD.search(text):
             kind = m.group(2)
+            sym = kind[1] if kind and kind[0] == "{" else TYPE_SYMBOL.get(kind, "?")
             pool = [x for x in a.attached if self.raw(x).get("category") == "Energy"
-                    and (not kind or TYPE_SYMBOL.get(kind, "?") in energy_provides(self.raw(x)))]
+                    and (not kind or kind == "Basic" and is_basic_energy(self.raw(x)) or kind == "Special" and not is_basic_energy(self.raw(x))
+                         or sym in energy_provides(self.raw(x)))]
             n = len(pool) if m.group(1) == "all" else coins(m.group(1)) if m.group(1) != "an" else 1
-            if pool[:n]:
-                with t.step(f"{self.name(a)} discards {self.plural(len(pool[:n]), 'Energy')}.", a.owner):
-                    for x in pool[:n]:
+            got = pool[:n]
+            if n < len(pool) and len({self.name(x) for x in pool}) > 1:      # which ones is a choice: the AI keeps what pays this attack
+                keeps = lambda x: can_pay(atk.get("cost") or [], [energy_provides(self.raw(e)) for e in pool if e is not x])
+                got = trainers.choose_cards(self, a.owner, pool, n, f"Choose an Energy to discard from {self.name(a)}",
+                                            ai=sorted(pool, key=lambda x: not keeps(x))[:n], exact=True)
+            if got:
+                with t.step(f"{self.name(a)} discards {', '.join(self.name(x) for x in got)}.", a.owner):
+                    for x in got:
                         t.move(x, "discard")
         if (m := LOCK.search(text)) and (not m.group("flip") or not (coin if coin is not None else t.flip(atk.get("name", "")))):
             a.state["locked"] = (t.turn + 2, m.group("name"))

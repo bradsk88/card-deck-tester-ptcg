@@ -2114,3 +2114,28 @@ def test_zisu_draws_until_one_more_card_than_the_opponent():
     assert len(t.zone(0, "hand")) == 6
     t, mt = trainer_table([ZISU, FIRE, FIRE, FIRE], opp_hand=2)                     # 3 already: nothing to draw
     assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None
+
+
+def test_older_energy_discard_wordings_name_the_attacker():
+    """Ember (Charmander base1-46, ptcg#40): "Discard 1 Energy card attached to Charmander in order to use this attack.", and its
+    siblings: "attached to this Pokémon", a type ("a Fire Energy card", "{R}"), "or this attack does nothing"."""
+    for text, left in (("Discard 1 Energy card attached to Charmander in order to use this attack.", ["Fire Energy"]),   # the AI keeps the Fire it attacks with
+                       ("Discard a Fire Energy attached to this Pokémon.", ["Water Energy"]),
+                       ("Discard 1 {R} Energy card attached to Charmander or this attack does nothing.", ["Water Energy"]),
+                       ("Discard all Energy cards attached to Charmander in order to use this attack.", [])):
+        char = mon("Charmander", attacks=[("Ember", ["Fire", "Colorless"], "30", text)])
+        t, mt, a, d = table_with(char, mon("Big", 300), mine=[energy("Water"), FIRE])
+        assert effect_played(mt.attacks(a)[0]), text
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == 30 and [mt.name(x) for x in a.attached] == left, text
+    from card_deck_tester.battle import Pending
+    char = mon("Charmander", attacks=[("Ember", ["Fire"], "30", "Discard 1 Energy card attached to Charmander in order to use this attack.")])
+    t, mt, a, d = table_with(char, mon("Big", 300), mine=[energy("Water"), FIRE])
+    t.humans = {0}
+    try:
+        mt.strike(0, mt.attacks(a)[0])
+        raise AssertionError("no choice")
+    except Pending:
+        assert t.pending["prompt"] == "Choose an Energy to discard from Charmander"
+        assert sorted(o["label"] for o in t.pending["options"]) == ["Fire Energy", "Water Energy"]          # no "Take none": a cost
+    assert not effect_played({"effect": "Discard an Energy card attached to the Defending Pokémon."})
