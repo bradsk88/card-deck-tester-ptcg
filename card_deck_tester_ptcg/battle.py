@@ -782,7 +782,8 @@ class Match:
                 {"id": f"active:{x.uid}", "label": f"{self.name(x)} to the Active Spot", "short": "Make Active", "uids": [x.uid]} for x in basics],
                 unlisted=UNLISTED_ACTIVE)
             first_up = t.pieces[int(pick.split(":")[1])] if pick else basics[0]
-            with t.step(f"{t.names[p]} puts {self.name(first_up)} in the Active Spot.", p):
+            why = " (the only Basic Pokémon in their hand)" if p in t.humans and len(basics) == 1 else ""     # so no one asked
+            with t.step(f"{t.names[p]} puts {self.name(first_up)} in the Active Spot{why}.", p):
                 t.move(first_up, "active")
                 t.played(first_up)
                 first_up.state["in"] = 0

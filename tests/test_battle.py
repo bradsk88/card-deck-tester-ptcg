@@ -247,6 +247,8 @@ def test_one_basic_in_the_opening_hand_goes_active_unasked():
             break
     assert [x.card.id for x in t.zone(0, "active")] == ["Embling"] and t.pending["prompt"] == "Your turn"
     assert t.choices == [] and len(t.zone(0, "prizes")) == 6
+    says = [s["log"] for s in t.steps if "in the Active Spot" in s["log"]]       # dev's 2026-12-23 21:01 shot: "Why was Nidoran auto-chosen?"
+    assert says[0].endswith("puts Embling in the Active Spot (the only Basic Pokémon in their hand).") and "only" not in says[1], says
 
 
 def turn_start(deck_a, deck_b, seed=1):
