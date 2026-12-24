@@ -8,6 +8,11 @@ import re
 import httpx
 
 BASE = "https://api.tcgdex.net/v2/en"
+FR = "https://api.tcgdex.net/v2/fr"     # its texts keep the Energy symbols some English ones lost (see typed_costs)
+# An attack's Energy discard cost with no type in its English text: Wizards-era cards lost the symbol ("Discard 1 Energy
+# card attached to Charmander", base1-46 Ember: the card says {R}; ptcg 2026-12-24 shot)
+UNTYPED_COST = re.compile(r"\b(Discard (?:an|a|\d+|all)) (Energy cards?) (?=attached to|from)")
+SYMBOL = re.compile(r"\{([A-Z])\}")
 HEADERS = {"User-Agent": "card-deck-tester-ptcg/0.1 (self-hosted)", "Accept": "application/json"}
 # Fields we never use and that bloat the cache (pricing changes daily anyway)
 DROP_FIELDS = ("pricing", "variants_detailed", "boosters")
@@ -50,6 +55,8 @@ class TcgdexClient:
             # Wizards-era Trainers come with no trainerType (221 of 3,086, e.g. Gust of Wind base1-93): battles never
             # offered them; the card's own rule text says which kind it is, else it plays as an Item
             raw = {**raw, "trainerType": trainer_kind(raw.get("effect"))}
+        if raw and raw.get("category") == "Pokemon" and any(UNTYPED_COST.search(a.get("effect") or "") for a in raw.get("attacks") or []):
+            raw = {**raw, "attacks": await self.typed_costs(raw)}
         if raw and raw.get("category") == "Energy" and not raw.get("image"):
             # The newest basic Energy (sve-004 Lightning Energy, mee-004) come with no picture: an Energy plays the
             # same in every printing, so it shows the newest one that has one
@@ -57,6 +64,23 @@ class TcgdexClient:
             if image:
                 raw = {**raw, "image": image}
         return raw
+
+    async def typed_costs(self, raw):
+        """`raw`'s attacks, an untyped Energy discard cost given the one type symbol the French text of that attack
+        names ("Défaussez 1 carte Énergie {R} ...") as "Discard 1 {R} Energy card ...", so only that type is offered."""
+        key = f"card-fr-attacks:{raw['id']}"
+        fr = self.cache.get(key)
+        if fr is None:
+            got = await self._get(f"{FR}/cards/{raw['id']}")
+            fr = [a.get("effect") or "" for a in (got or {}).get("attacks") or []]
+            self.cache.set(key, fr)
+        out = []
+        for i, a in enumerate(raw.get("attacks") or []):
+            syms = set(SYMBOL.findall(fr[i])) if i < len(fr) else set()
+            if len(syms) == 1 and UNTYPED_COST.search(a.get("effect") or ""):
+                a = {**a, "effect": UNTYPED_COST.sub(lambda m: f"{m.group(1)} {{{next(iter(syms))}}} {m.group(2)} ", a["effect"], count=1)}
+            out.append(a)
+        return out
 
     async def energy_image(self, name):
         key = f"energy-image:{name}"

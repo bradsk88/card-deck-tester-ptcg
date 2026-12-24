@@ -20,11 +20,17 @@ CARDS = {
     "swsh7-235": {"id": "swsh7-235", "name": "Lightning Energy", "category": "Energy", "image": "https://assets.tcgdex.net/en/swsh/swsh7/235"},
     "sve-004": {"id": "sve-004", "name": "Lightning Energy", "category": "Energy"},
     "sve-099": {"id": "sve-099", "name": "Odd Energy", "category": "Energy"},
+    "base1-46": {"id": "base1-46", "name": "Charmander", "category": "Pokemon", "stage": "Basic", "attacks": [
+        {"name": "Scratch"}, {"name": "Ember", "effect": "Discard 1 Energy card attached to Charmander in order to use this attack."}]},
 }
+FR_CARDS = {"base1-46": {"attacks": [{"name": "Griffe"}, {"name": "Flammèche", "effect": "Défaussez 1 carte Énergie {R} attachée à Salamèche pour "
+                                                                                       "pouvoir utiliser cette attaque."}]}}
 
 
 class Client(TcgdexClient):
     async def _get(self, path, params=None):
+        if path.startswith("https://api.tcgdex.net/v2/fr/cards/"):
+            return FR_CARDS.get(path.rsplit("/", 1)[1])
         if path.startswith("/cards/"):
             return dict(CARDS[path.removeprefix("/cards/")])
         if "evolveFrom" in params:
@@ -69,3 +75,13 @@ def test_pocket_cards_are_left_out_of_search():
         async def _get(self, path, params=None):
             return [{"id": "A2b-027", "name": "Pawmo"}, {"id": "sv01-075", "name": "Pawmo"}, {"id": "P-A-001", "name": "Potion"}]
     assert [r["id"] for r in asyncio.run(Search(Cache()).search("Pawmo"))] == ["sv01-075"]
+
+
+def test_an_untyped_discard_cost_takes_its_type_from_the_french_text():
+    """base1-46 Ember: TCGdex's English text lost the {R} ("Discard 1 Energy card attached to Charmander"), so a Grass
+    Energy was offered too (dev's 2026-12-24 00:09 shot); the French text keeps it."""
+    raw = asyncio.run(Client(Cache()).card("base1-46"))
+    assert raw["attacks"][1]["effect"] == "Discard 1 {R} Energy card attached to Charmander in order to use this attack."
+    assert "effect" not in raw["attacks"][0]
+    from card_deck_tester_ptcg.battle import DISCARD
+    assert DISCARD.search(raw["attacks"][1]["effect"]).group(2) == "{R}"
