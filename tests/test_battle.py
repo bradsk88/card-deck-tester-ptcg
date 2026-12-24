@@ -2021,3 +2021,96 @@ def test_drasna_shuffles_the_hand_flips_and_draws_8_or_3():
     assert flips and any("shuffles their hand" in s["log"] for s in t.steps[i:i + 3])
     draws = next(s["log"] for s in t.steps[i:i + 5] if " draws " in s["log"])
     assert ("8 cards" in draws) == flips[0]["heads"] and ("3 cards" in draws) != flips[0]["heads"], draws
+
+
+# --- ptcg#37-#39: Energy Retrieval, Judge, Zisu ------------------------------------------------
+
+RETRIEVAL = trainer("Energy Retrieval", "Item", "Put up to 2 Basic Energy cards from your discard pile into your hand.")
+SUPERIOR = trainer("Superior Energy Retrieval", "Item", "You can use this card only if you discard 2 other cards from your hand.\n\n"
+                   "Put up to 4 Basic Energy cards from your discard pile into your hand. (You can't choose a card you discarded "
+                   "with the effect of this card.)")
+JUDGE = trainer("Judge", "Supporter", "Each player shuffles their hand into their deck and draws 4 cards.")
+ROXANNE = trainer("Roxanne", "Supporter", "You can use this card only if your opponent has 3 or fewer Prize cards remaining.\n"
+                  "Each player shuffles their hand into their deck. Then, you draw 6 cards, and your opponent draws 2 cards.")
+ZISU = trainer("Zisu", "Supporter", "Draw cards until you have 1 more card in your hand than your opponent.")
+
+
+def trainer_table(cards, discard=(), deck=20, opp_hand=0):
+    """A table: seat 0 holds `cards` (raws) in hand and `discard` in its discard pile, both decks `deck` Fire Energy."""
+    raws = [EMBER, FIRE, *cards, *discard]
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(EMBER), *map(card, cards), *map(card, discard)] + [card(FIRE)] * deck,
+                      [card(EMBER)] + [card(FIRE)] * (deck + opp_hand)], ["A", "B"], 1)
+    mine = t.zone(0, "deck")
+    t.move(mine[0], "active")
+    for x in list(t.zone(0, "deck"))[:len(cards)]:
+        t.move(x, "hand")
+    for x in list(t.zone(0, "deck"))[:len(discard)]:
+        t.move(x, "discard")
+    t.move(t.zone(1, "deck")[0], "active")
+    for x in list(t.zone(1, "deck"))[:opp_hand]:
+        t.move(x, "hand")
+    t.turn = 3
+    return t, Match(t, {r["id"]: r for r in raws})
+
+
+def test_energy_retrieval_puts_up_to_2_basic_energy_from_the_discard_into_the_hand():
+    t, mt = trainer_table([RETRIEVAL], discard=[FIRE, FIRE, FIRE, EMBER])
+    assert trainers.plan(RETRIEVAL) and trainers.worth(mt, 0, t.zone(0, "hand")[0]) > 0
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy"] * 2
+    assert sorted(mt.name(x) for x in t.zone(0, "discard")) == ["Embling", "Energy Retrieval", "Fire Energy"]
+    t, mt = trainer_table([RETRIEVAL])                      # nothing to take: not worth playing
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None
+
+
+def test_a_person_picks_the_energy_energy_retrieval_takes_or_none():
+    from card_deck_tester.battle import Pending
+    for choices, took in (([], None), (["done"], 0)):
+        t, mt = trainer_table([RETRIEVAL], discard=[FIRE, FIRE])
+        t.humans, t.choices = {0}, list(choices)
+        try:
+            trainers.play(mt, 0, t.zone(0, "hand")[0])
+        except Pending:
+            assert took is None
+            assert t.pending["prompt"].startswith("Choose a Basic Energy card from your discard pile to put into your hand (1 of up to 2)")
+            assert [o["id"] for o in t.pending["options"] if not o.get("pick")] == ["done"]       # "Take none"
+            assert all(o.get("pick") for o in t.pending["options"] if o["id"] != "done")
+            continue
+        assert len(t.zone(0, "hand")) == took
+
+
+def test_superior_energy_retrieval_cant_take_back_the_cards_it_discarded():
+    t, mt = trainer_table([SUPERIOR, FIRE, FIRE], discard=[FIRE])
+    assert trainers.plan(SUPERIOR)
+    trainers.play(mt, 0, next(x for x in t.zone(0, "hand") if mt.name(x) == "Superior Energy Retrieval"))
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy"]            # the one already there, not the 2 just discarded
+    assert len(t.zone(0, "discard")) == 3
+
+
+def test_judge_shuffles_both_hands_away_and_each_player_draws_4():
+    t, mt = trainer_table([JUDGE, FIRE, FIRE, FIRE, FIRE, FIRE, FIRE], opp_hand=7)
+    assert trainers.plan(JUDGE) and trainers.worth(mt, 0, t.zone(0, "hand")[0]) is not None
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert len(t.zone(0, "hand")) == 4 and len(t.zone(1, "hand")) == 4
+
+
+def test_roxanne_only_when_the_opponent_has_3_or_fewer_prizes_then_6_and_2():
+    t, mt = trainer_table([ROXANNE], opp_hand=6)
+    assert trainers.plan(ROXANNE)
+    for x in list(t.zone(1, "deck"))[:4]:
+        t.move(x, "prizes")
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None                   # 4 left
+    t.move(t.zone(1, "prizes")[0], "deck")
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is not None               # 3 left
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert len(t.zone(0, "hand")) == 6 and len(t.zone(1, "hand")) == 2
+
+
+def test_zisu_draws_until_one_more_card_than_the_opponent():
+    t, mt = trainer_table([ZISU, FIRE], opp_hand=5)
+    assert trainers.plan(ZISU) and trainers.worth(mt, 0, t.zone(0, "hand")[0]) > 0
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert len(t.zone(0, "hand")) == 6
+    t, mt = trainer_table([ZISU, FIRE, FIRE, FIRE], opp_hand=2)                     # 3 already: nothing to draw
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None

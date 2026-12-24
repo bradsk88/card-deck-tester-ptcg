@@ -229,6 +229,7 @@ def do_cost(mt, p, m, card):
     with t.step(f"{t.names[p]} discards {', '.join(mt.name(x) for x in rest)}.", p):
         for x in rest:
             t.move(x, "discard")
+    mt.cost_paid = (card.uid, rest)      # "You can't choose a card you discarded with the effect of this card"
 
 
 def ability_cost_cards(mt, p, m, card):
@@ -321,6 +322,17 @@ def do_mover(mt, p, m, card):
 
 def until_n(mt, p, m):
     return int(m.group(1)) - len(mt.t.zone(p, "hand"))
+
+
+def until_more_n(mt, p, m, card):
+    """'Draw cards until you have 1 more card in your hand than your opponent' (Zisu), '... the same number ...'."""
+    mine = len([x for x in mt.t.zone(p, "hand") if x is not card])
+    return len(mt.t.zone(1 - p, "hand")) + int(m.group(1) or 0) - mine
+
+
+def do_until_more(mt, p, m, card):
+    if (n := until_more_n(mt, p, m, card)) > 0:
+        draw(mt, p, n)
 
 
 def do_until(mt, p, m, card):
@@ -634,6 +646,55 @@ def do_trim(mt, p, m, card):
             t.move(x, "discard")
 
 
+def retrieve_cards(mt, p, m, card):
+    """Basic Energy (and, for 'a Pokémon or a Basic Energy card', Pokémon) in `p`'s discard pile, but not the cards
+    discarded to play `card` (Superior Energy Retrieval)."""
+    paid = getattr(mt, "cost_paid", (None, []))
+    paid = paid[1] if paid[0] == card.uid else []
+    return [x for x in mt.t.zone(p, "discard") if (is_basic_energy(mt.raw(x)) or m.group(2) and mt.is_pokemon(x)) and x not in paid]
+
+
+def retrieve_worth(mt, p, m, card):
+    got = pick(mt, p, retrieve_cards(mt, p, m, card), num(m.group(1).replace("up to ", "")))
+    return 0.3 + sum(need(mt, p, x) for x in got) / 3 if got else None
+
+
+def do_retrieve(mt, p, m, card):
+    """'Put up to 2 Basic Energy cards from your discard pile into your hand' (Energy Retrieval): a person picks them
+    ('up to': fewer, or none, too); a count with no 'up to' takes that many, or all there are."""
+    t, n = mt.t, num(m.group(1).replace("up to ", ""))
+    what = "Pokémon or Basic Energy card" if m.group(2) else "Basic Energy card"
+    got = choose_cards(mt, p, retrieve_cards(mt, p, m, card), n, f"Choose a {what} from your discard pile to put into your hand",
+                       exact=not m.group(1).startswith("up to"))
+    if got:
+        with t.step(f"{t.names[p]} puts {', '.join(mt.name(x) for x in got)} from their discard pile into their hand.", p):
+            for x in got:
+                t.move(x, "hand")
+
+
+def everyone_draws(mt, p, m):
+    """-> (cards p draws, cards the opponent draws) after 'Each player shuffles their hand into their deck ...'."""
+    if m.group(1):
+        return int(m.group(1)), int(m.group(1))
+    if m.group(2):
+        return int(m.group(2)), int(m.group(3))
+    return len(mt.t.zone(p, "prizes")), len(mt.t.zone(1 - p, "prizes"))
+
+
+def everyone_worth(mt, p, m, card):
+    mine, theirs = everyone_draws(mt, p, m)
+    return less(less(draw_worth(mt, p, mine, 0), hand_left(mt, p, card) * 0.8), -0.5 * (len(mt.t.zone(1 - p, "hand")) - theirs))
+
+
+def do_everyone_shuffle_draw(mt, p, m, card):
+    """Judge (each player draws 4), Rocket's Admin. (each draws one per Prize card left), 'you draw 6, your opponent 2'."""
+    mine, theirs = everyone_draws(mt, p, m)
+    for q in (p, 1 - p):
+        shuffle_hand(mt, q, card)
+    for q, n in ((p, mine), (1 - p, theirs)):
+        draw(mt, q, n)
+
+
 ZERO = lambda *a: 0.0
 
 
@@ -710,8 +771,8 @@ CONDS = [
     (r"A Stadium is in play\.", lambda mt, p, m, c: mt.stadium() is not None, lambda m: "Needs a Stadium in play"),
     (r"You have no cards in your hand\.", lambda mt, p, m, c: not [x for x in mt.t.zone(p, "hand") if x is not c],
      lambda m: "Only when you have no cards in your hand"),
-    (r"Your opponent has (\d+) or fewer Prize cards remaining\.", lambda mt, p, m, c: len(mt.t.zone(1 - p, "prizes")) <= int(m.group(1)),
-     lambda m: f"Only when your opponent has {m.group(1)} or fewer Prize cards left"),
+    (r"(?:You can (?:use|play) this card only if y|Y)our opponent has (\d+) or fewer Prize cards remaining\.",     # Roxanne
+     lambda mt, p, m, c: len(mt.t.zone(1 - p, "prizes")) <= int(m.group(1)), lambda m: f"Only when your opponent has {m.group(1)} or fewer Prize cards left"),
 ]
 CONDS = [(pat, test, why, (lambda: lambda mt, p, m, card: None)()) for pat, test, why in CONDS]     # a do of its own each, for CAN
 
@@ -751,7 +812,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You can (?:use|play) this card only when it is the last card in your hand\.", lambda mt, p, m, c: 0.0 if last_can(mt, p, m, c) else None,
      do_last, False),
     (r"You must discard (a|an|\d+) (.+?) from (your hand|this Pokémon) in order to use this Ability\.", ability_cost_worth, do_ability_cost, False),
-    (r"Draw cards until you have (\d+) cards in your hand\.", lambda mt, p, m, c: draw_worth(mt, p, until_n(mt, p, m), 0) if until_n(mt, p, m) > 0 else None,
+    (r"Draw cards until you have (?:exactly )?(\d+) cards in your hand\.", lambda mt, p, m, c: draw_worth(mt, p, until_n(mt, p, m), 0) if until_n(mt, p, m) > 0 else None,
      do_until, False),
     (rf"This Pokémon has any \{{([{SYMBOLS}])\}} Energy attached\.", lambda mt, p, m, c: 0.0 if has_energy(mt, c, m.group(1)) else None,
      do_need_energy, False),                   # an Ability's "if this Pokémon has any {D} Energy attached"
@@ -762,6 +823,13 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"Heal (\d+) damage from {HEAL_WHO}\.", heal_worth, do_heal, False),
     (r"Draw (a|\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, num(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
+    (r"Draw cards until you have (?:(\d+) more cards? in your hand than your opponent|the same number of cards in your hand as your opponent)\.",
+     lambda mt, p, m, c: draw_worth(mt, p, n, hand_left(mt, p, c)) if (n := until_more_n(mt, p, m, c)) > 0 else None, do_until_more, False),
+    (r"Each player shuffles (?:their|his or her) hand into (?:their|his or her) deck(?: and draws (\d+) cards|\. Then, you draw (\d+) cards, "
+     r"and your opponent draws (\d+) cards|\. Then, each player draws a card for each of (?:their|his or her) remaining Prize cards)\.",
+     everyone_worth, do_everyone_shuffle_draw, False),         # Judge, Rocket's Admin., Peonia-like "you draw 6, your opponent 2"
+    (r"Put (a|\d+|up to \d+) (Pokémon or a )?[Bb]asic Energy cards? from your discard pile into your hand\."
+     r"(?: \(You can't choose a card you discarded with the effect of this card\.\))?", retrieve_worth, do_retrieve, False),
     (r"Discard your hand and draw (\d+) cards\.",
      lambda mt, p, m, c: less(draw_worth(mt, p, int(m.group(1)), 0), sum(need(mt, p, x) for x in mt.t.zone(p, "hand") if x is not c) / 4),
      do_discard_hand_draw, False),
