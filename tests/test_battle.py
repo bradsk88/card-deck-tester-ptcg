@@ -2149,3 +2149,30 @@ def test_older_switch_and_gust_wordings_are_played():
                  "Switch 1 of your opponent’s Benched Pokémon with their Active Pokémon. If you do, switch your Active Pokémon with 1 of your "
                  "Benched Pokémon."):
         assert trainers.plan(trainer("T", "Item", text)), text
+
+
+def test_lass_shows_both_hands_and_shuffles_every_trainer_back():
+    """Lass (base1-75, dev's 2026-12-23 20:54 shot: "Why can't I do anything with this?")."""
+    lass = trainer("Lass", "Trainer", "You and your opponent show each other your hands, then shuffle all the Trainer cards from your hands "
+                   "into your decks.")
+    t, mt = trainer_table([lass, RETRIEVAL, FIRE])
+    for _ in range(3):
+        x = next(x for x in t.zone(1, "deck") if mt.name(x) == "Fire Energy")
+        t.move(x, "hand")
+    assert trainers.plan(lass) and trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None        # they hold no Trainer: not worth it
+    mt.raws[RETRIEVAL["id"]] = RETRIEVAL
+    their = Card(RETRIEVAL["id"], RETRIEVAL["name"], "pokemon")
+    t2 = Table(ZONES, [[Card(EMBER["id"], "Embling", "pokemon"), *[Card(r["id"], r["name"], "pokemon") for r in (lass, FIRE)]] + [Card(FIRE["id"], "Fire Energy", "pokemon")] * 5,
+                       [Card(EMBER["id"], "Embling", "pokemon"), their, their] + [Card(FIRE["id"], "Fire Energy", "pokemon")] * 5], ["A", "B"], 1)
+    mt2 = Match(t2, {r["id"]: r for r in (EMBER, FIRE, lass, RETRIEVAL)})
+    for q in (0, 1):
+        t2.move(t2.zone(q, "deck")[0], "active")
+        for x in list(t2.zone(q, "deck"))[:2]:
+            t2.move(x, "hand")
+    t2.turn = 3
+    me = next(x for x in t2.zone(0, "hand") if mt2.name(x) == "Lass")
+    assert trainers.worth(mt2, 0, me) > 0
+    trainers.play(mt2, 0, me)
+    assert [mt2.name(x) for x in t2.zone(0, "hand")] == ["Fire Energy"] and t2.zone(1, "hand") == []
+    assert [mt2.name(x) for x in t2.zone(1, "deck")].count("Energy Retrieval") == 2
+    assert any("B shows their hand: Energy Retrieval, Energy Retrieval" in s["log"] for s in t2.steps)

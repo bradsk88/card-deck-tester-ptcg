@@ -695,6 +695,32 @@ def do_everyone_shuffle_draw(mt, p, m, card):
         draw(mt, q, n)
 
 
+def hand_trainers(mt, q, card):
+    return [x for x in mt.t.zone(q, "hand") if x is not card and mt.raw(x).get("category") == "Trainer"]
+
+
+def lass_worth(mt, p, m, card):
+    """Worth it when it sends back more of the opponent's Trainer cards than of `p`'s own."""
+    v = 0.4 * (len(hand_trainers(mt, 1 - p, card)) - len(hand_trainers(mt, p, card)))
+    return v if v > 0 else None
+
+
+def do_lass(mt, p, m, card):
+    """Lass (base1-75): 'You and your opponent show each other your hands, then shuffle all the Trainer cards from your
+    hands into your decks.'"""
+    t = mt.t
+    for q in (p, 1 - p):
+        hand = [x for x in t.zone(q, "hand") if x is not card]
+        with t.step(f"{t.names[q]} shows their hand: {', '.join(mt.name(x) for x in hand) or 'no cards'}.", p):
+            pass
+    for q in (p, 1 - p):
+        back = hand_trainers(mt, q, card)
+        with t.step(f"{t.names[q]} shuffles {', '.join(mt.name(x) for x in back) or 'no Trainer cards'} into their deck.", p):
+            for x in back:
+                t.move(x, "deck")
+            t.shuffle(q)
+
+
 ZERO = lambda *a: 0.0
 
 
@@ -828,6 +854,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"Each player shuffles (?:their|his or her) hand into (?:their|his or her) deck(?: and draws (\d+) cards|\. Then, you draw (\d+) cards, "
      r"and your opponent draws (\d+) cards|\. Then, each player draws a card for each of (?:their|his or her) remaining Prize cards)\.",
      everyone_worth, do_everyone_shuffle_draw, False),         # Judge, Rocket's Admin., Peonia-like "you draw 6, your opponent 2"
+    (r"You and your opponent show each other your hands, then shuffle all the Trainer cards from your hands into your decks\.",
+     lass_worth, do_lass, False),                                                                    # Lass (base1-75)
     (r"Put (a|\d+|up to \d+) (Pokémon or a )?[Bb]asic Energy cards? from your discard pile into your hand\."
      r"(?: \(You can't choose a card you discarded with the effect of this card\.\))?", retrieve_worth, do_retrieve, False),
     (r"Discard your hand and draw (\d+) cards\.",
