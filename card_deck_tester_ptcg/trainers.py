@@ -525,11 +525,13 @@ def generator_can(mt, p, m, card):
 
 
 def pick_in_play(mt, p, cands, prompt, verb, ai):
-    """One of `cands` (Pokémon in play) for `p`: a person picks it when there's more than one, the AI takes `ai`."""
+    """One of `cands` (Pokémon in play) for `p`: a person picks it when there's more than one, the AI takes `ai`.
+    The person picks from the cards' pictures in a dialog ("pick"), not by clicking them on the table."""
     t = mt.t
     if p not in t.humans or len(cands) < 2:
         return ai if ai is not None else (cands[0] if cands else None)
-    c = t.choose(p, prompt, [{"id": f"in:{x.uid}", "label": f"{verb} {mt.name(x)}", "short": verb, "uids": [x.uid]} for x in cands])
+    c = t.choose(p, prompt, [{"id": f"in:{x.uid}", "label": f"{verb} {mt.name(x)}", "short": verb, "uids": [x.uid], "pick": True}
+                             for x in cands])
     return t.pieces[int(c.split(":")[1])]
 
 
