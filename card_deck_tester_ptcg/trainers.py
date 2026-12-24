@@ -678,6 +678,28 @@ def do_retrieve(mt, p, m, card):
                 t.move(x, "hand")
 
 
+class _Trade:
+    """'Trade N of the other cards in your hand for (up to) M basic Energy cards from your discard pile' (Base Set
+    Energy Retrieval base1-81, ptcg#46; Super Energy Retrieval) as the discard cost and the retrieve it is."""
+    def __init__(self, m, part):
+        self.m, self.part = m, part
+
+    def group(self, i):
+        if self.part == "cost":
+            return self.m.group(1) if i == 1 else None
+        return {1: self.m.group(2), 2: None}[i]
+
+
+def trade_worth(mt, p, m, card):
+    paid, got = cost_worth(mt, p, _Trade(m, "cost"), card), retrieve_worth(mt, p, _Trade(m, "get"), card)
+    return None if paid is None or got is None else paid + got
+
+
+def do_trade(mt, p, m, card):
+    do_cost(mt, p, _Trade(m, "cost"), card)
+    do_retrieve(mt, p, _Trade(m, "get"), card)
+
+
 def everyone_draws(mt, p, m):
     """-> (cards p draws, cards the opponent draws) after 'Each player shuffles their hand into their deck ...'."""
     if m.group(1):
@@ -883,6 +905,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      everyone_worth, do_everyone_shuffle_draw, False),         # Judge, Rocket's Admin., Peonia-like "you draw 6, your opponent 2"
     (r"You and your opponent show each other your hands, then shuffle all the Trainer cards from your hands into your decks\.",
      lass_worth, do_lass, False),                                                                    # Lass (base1-75)
+    (r"Trade (\d+) of the other cards in your hand for (up to \d+|\d+) basic Energy cards from your discard pile\."
+     r"(?: If you have fewer than \d+ basic Energy cards there, take all of them\.)?", trade_worth, do_trade, False),    # Energy Retrieval (base1-81)
     (r"Put (a|\d+|up to \d+) (Pokémon or a )?[Bb]asic Energy cards? from your discard pile into your hand\."
      r"(?: \(You can't choose a card you discarded with the effect of this card\.\))?", retrieve_worth, do_retrieve, False),
     (r"Discard your hand and draw (\d+) cards\.",
@@ -1076,7 +1100,7 @@ CHOSEN_FOR_YOU = {}
 CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_self_damage: self_damage_can,
-       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
+       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), do_trade: lambda mt, p, m, card: len([x for x in mt.t.zone(p, 'hand') if x is not card]) >= int(m.group(1)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
@@ -1084,6 +1108,7 @@ CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached"
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
            do_heal_counters: lambda m: "None of your Pokémon has damage counters",
+           do_trade: lambda m: f"Needs {'another card' if m.group(1) == '1' else m.group(1) + ' other cards'} in your hand to trade",
            do_heal: lambda m: {"this Pokémon": "This Pokémon has", "your Active Pokémon": "Your Active Pokémon has"}.get(m.group(2), "None of your Pokémon has")
                               + (" no damage counters" if m.group(2) in ("this Pokémon", "your Active Pokémon") else " damage counters"),
            **{do: why for _, _, why, do in CONDS},

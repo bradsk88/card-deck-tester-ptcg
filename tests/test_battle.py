@@ -2271,3 +2271,19 @@ def test_wizards_times_the_number_of_heads_is_played():
                  "Flip 3 coins. This attack does 20 times the number of heads.",
                  "Flip a coin for each Energy attached to this Pokémon. This attack does 20 damage times the number of heads."):
         assert effect_played({"effect": text}), text
+
+
+def test_base_set_energy_retrieval_trades_a_card_for_2_basic_energy():
+    """ptcg#46: Energy Retrieval (base1-81) "Trade 1 of the other cards in your hand for up to 2 basic Energy cards from your
+    discard pile.", and Super Energy Retrieval's trade of 2 for 4."""
+    old = {**trainer("Energy Retrieval", "Item", "Trade 1 of the other cards in your hand for up to 2 basic Energy cards from your discard pile."), "id": "base1-81"}
+    assert trainers.plan(trainer("Super Energy Retrieval", "Item", "Trade 2 of the other cards in your hand for 4 basic Energy cards from your "
+                                 "discard pile. If you have fewer than 4 basic Energy cards there, take all of them."))
+    t, mt = trainer_table([old], discard=[FIRE, FIRE, FIRE])
+    card = next(x for x in t.zone(0, "hand") if x.card.id == "base1-81")
+    assert not trainers.playable(mt, 0, card)            # no other card in the hand to trade
+    t.move(t.zone(0, "deck")[0], "hand")                  # a Fire Energy to trade
+    assert trainers.playable(mt, 0, card) and trainers.worth(mt, 0, card) > 0
+    trainers.play(mt, 0, card)
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy", "Fire Energy"]
+    assert sorted(mt.name(x) for x in t.zone(0, "discard")) == ["Energy Retrieval", "Fire Energy", "Fire Energy"]
