@@ -598,6 +598,35 @@ def do_flip_gust(mt, p, m, card):
         do_gust(mt, p, m, card)
 
 
+def opp_energy_cards(mt, p, m):
+    """The Energy an Energy Removal can take: attached to the other side's Pokémon (its Active only, for 'your opponent's
+    Active Pokémon'), Special Energy only for 'a Special Energy'."""
+    o = 1 - p
+    zones = mt.t.zone(o, "active") + ([] if m.group(3) and "Active" in m.group(3) else mt.t.zone(o, "bench"))
+    return [e for pk in zones for e in pk.attached if mt.raw(e).get("category") == "Energy" and not (m.group(2) and is_basic_energy(mt.raw(e)))]
+
+
+def opp_energy_worth(mt, p, m, card):
+    cards = opp_energy_cards(mt, p, m)
+    return (0.4 if m.group(1) else 0.8) if cards else None
+
+
+def do_opp_energy(mt, p, m, card):
+    """Energy Removal (base1-92, ptcg#47), Energy Removal 2, Crushing Hammer (heads only), Team Flare Grunt, Enhanced Hammer:
+    the player picks the Energy; the AI takes one from the Active first."""
+    t, o = mt.t, 1 - p
+    if m.group(1) and not t.flip(mt.name(card)):
+        return
+    cards = opp_energy_cards(mt, p, m)
+    active = set(id(e) for pk in t.zone(o, "active") for e in pk.attached)
+    got = choose_cards(mt, p, cards, 1, f"Choose an Energy attached to {t.names[o]}'s Pokémon to discard",
+                       ai=sorted(cards, key=lambda e: id(e) not in active)[:1], exact=True)
+    for e in got:
+        on = next(pk for pk in t.zone(o, "active") + t.zone(o, "bench") if e in pk.attached)
+        with t.step(f"{t.names[p]} discards {mt.name(e)} from {mt.name(on)}.", p):
+            t.move(e, "discard")
+
+
 def gust_can(mt, p, m, card):
     return bool(mt.t.zone(1 - p, "active") and mt.t.zone(1 - p, "bench"))
 
@@ -896,6 +925,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"Heal (\d+) damage from {HEAL_WHO}\.", heal_worth, do_heal, False),
     (r"Remove (?:up to )?(\d+|a|an) damage counters? from (1 of your Pokémon|each of your Pokémon that has any damage counters on it)"
      r"(?: \(remove 1 damage counter if that Pokémon has only 1\))?\.", counters_worth, do_heal_counters, False),    # Potion (base1-94)
+    (r"(Flip a coin\. If heads, )?(?:[Cc]hoose 1 Energy card attached to 1 of your opponent['’]s Pokémon and discard it|"
+     r"[Dd]iscard an? (Special )?Energy attached to (1 of your opponent['’]s Pokémon|your opponent['’]s Active Pokémon))\.", opp_energy_worth, do_opp_energy, False),
     (r"Draw (a|\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, num(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
     (r"Draw cards until you have (?:(\d+) more cards? in your hand than your opponent|the same number of cards in your hand as your opponent)\.",
@@ -1100,7 +1131,7 @@ CHOSEN_FOR_YOU = {}
 CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_self_damage: self_damage_can,
-       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), do_trade: lambda mt, p, m, card: len([x for x in mt.t.zone(p, 'hand') if x is not card]) >= int(m.group(1)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
+       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), do_opp_energy: lambda mt, p, m, card: bool(opp_energy_cards(mt, p, m)), do_trade: lambda mt, p, m, card: len([x for x in mt.t.zone(p, 'hand') if x is not card]) >= int(m.group(1)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
@@ -1108,6 +1139,7 @@ CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached"
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
            do_heal_counters: lambda m: "None of your Pokémon has damage counters",
+           do_opp_energy: lambda m: f"Your opponent's {'Active Pokémon has' if m.group(3) and 'Active' in m.group(3) else 'Pokémon have'} no {'Special ' if m.group(2) else ''}Energy attached",
            do_trade: lambda m: f"Needs {'another card' if m.group(1) == '1' else m.group(1) + ' other cards'} in your hand to trade",
            do_heal: lambda m: {"this Pokémon": "This Pokémon has", "your Active Pokémon": "Your Active Pokémon has"}.get(m.group(2), "None of your Pokémon has")
                               + (" no damage counters" if m.group(2) in ("this Pokémon", "your Active Pokémon") else " damage counters"),

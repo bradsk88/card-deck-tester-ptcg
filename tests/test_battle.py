@@ -2321,3 +2321,23 @@ def test_crystal_beam_stops_energy_being_attached_to_the_defending_pokemon_next_
     mt.unguard()
     t.turn = 5
     assert "No Energy" not in d.tags and mt.no_attach(d) is None
+
+
+def test_energy_removal_discards_an_energy_attached_to_the_opponents_pokemon():
+    """ptcg#47: Energy Removal (base1-92) "Choose 1 Energy card attached to 1 of your opponent's Pokémon and discard it.",
+    and its siblings: Energy Removal 2 and Crushing Hammer (heads only), Team Flare Grunt (the Active's), Enhanced Hammer."""
+    removal = {**trainer("Energy Removal", "Item", "Choose 1 Energy card attached to 1 of your opponent's Pokémon and discard it."), "id": "base1-92"}
+    for i, text in enumerate(("Flip a coin. If heads, choose 1 Energy card attached to 1 of your opponent's Pokémon and discard it.",
+                              "Flip a coin. If heads, discard an Energy attached to 1 of your opponent’s Pokémon.",
+                              "Discard an Energy attached to your opponent's Active Pokémon.",
+                              "Discard a Special Energy attached to 1 of your opponent's Pokémon.")):
+        assert trainers.plan(trainer(f"Removal {i}", "Item", text)), text
+    t, mt = trainer_table([removal])
+    card = next(x for x in t.zone(0, "hand") if x.card.id == "base1-92")
+    assert not trainers.playable(mt, 0, card)            # nothing attached to theirs
+    e = t.zone(1, "deck")[0]
+    t.attach(e, t.zone(1, "active")[0])
+    assert trainers.playable(mt, 0, card) and trainers.worth(mt, 0, card) > 0
+    trainers.play(mt, 0, card)
+    assert not t.zone(1, "active")[0].attached and e in t.zone(1, "discard")
+    assert any(s["log"] == "A discards Fire Energy from Embling." for s in t.steps)
