@@ -294,13 +294,17 @@ ABILITY_OFF = "This app can't play {name} yet"      # the one Ability (Battle-Ha
 REPORT = "https://github.com/bradsk88/card-deck-tester-ptcg/issues/new"
 
 
-def report_url(raw, what, text, chosen=None, ability=False, wrong=False):
+def report_url(raw, what, text, chosen=None, ability=False, wrong=False, odd=False):
     """A new issue on this plugin, filled in with the card and the text battles can't play yet; with `chosen` (what a
     played card still chooses for the person), asking for that choice to be theirs; `ability`: `what` is an Ability;
-    `wrong`: a played card that didn't do what it says."""
+    `wrong`: a played card that didn't do what it says; `odd`: any card that did something unexpected (the page adds
+    the battle's seed and step)."""
     name = f"{raw.get('name')} ({raw.get('id')})"
     full = name if what == raw.get("name") else f"{what} ({name})"     # a Trainer's move is the card itself
-    if wrong:
+    if odd:
+        body = f"Card: {name}\nIts text:\n> {text or '(no text)'}\nWhat happened instead:\n\n"
+        title = f"Battles: {full} did something unexpected"
+    elif wrong:
         body = f"Card: {name}\nIts text:\n> {text or '(no text)'}\nWhat happened instead:\n\n"
         title = f"Battles: {full} didn't do what it says"
     elif ability:
@@ -458,10 +462,15 @@ class Match:
     # --- Card facts ---------------------------------------------------------------------
 
     def played_report(self, card):
+        """Every card: `odd`, a link to say it did something unexpected (the corner of its popup); a Trainer also
+        `report`, said from the discard: it didn't do what it says."""
         raw = self.raws.get(card.id) or {}
-        if raw.get("category") != "Trainer":
-            return None
-        return {"report": report_url(raw, raw.get("name"), raw.get("effect"), wrong=True), "report_label": "Report a wrong effect"}
+        text = [raw.get("effect") or ""] + [f"{a.get('name')}: {a.get('effect') or a.get('damage') or ''}"
+                                            for a in (raw.get("abilities") or []) + (raw.get("attacks") or [])]
+        out = {"odd": report_url(raw, raw.get("name"), "\n> ".join(t for t in text if t), odd=True)}
+        if raw.get("category") == "Trainer":
+            out.update(report=report_url(raw, raw.get("name"), raw.get("effect"), wrong=True), report_label="Report a wrong effect")
+        return out
 
     def raw(self, piece):
         return self.raws.get(piece.card.id) or {}

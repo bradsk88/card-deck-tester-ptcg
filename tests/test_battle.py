@@ -2178,3 +2178,14 @@ def test_lass_shows_both_hands_and_shuffles_every_trainer_back():
     assert [mt2.name(x) for x in t2.zone(0, "hand")] == ["Fire Energy"] and t2.zone(1, "hand") == []
     assert [mt2.name(x) for x in t2.zone(1, "deck")].count("Energy Retrieval") == 2
     assert any("B shows their hand: Energy Retrieval, Energy Retrieval" in s["log"] for s in t2.steps)
+
+
+def test_every_card_gets_a_report_unexpected_behaviour_link():
+    # a card's popup is never without a button: every card has `odd` (its corner link), a Trainer also its wrong-effect one
+    from urllib.parse import parse_qs, urlparse
+    t = game([EMBER] * 20 + [NEST] * 4 + [FIRE] * 16, [EMBER] * 20 + [FIRE] * 20)
+    cards = t.to_dict()["cards"]
+    q = parse_qs(urlparse(cards["Embling"]["odd"]).query)
+    assert q["title"] == ["Battles: Embling (Embling) did something unexpected"]
+    assert "> Ember: 30" in q["body"][0] and "report" not in cards["Embling"]
+    assert cards["Nest Ball"]["odd"] and cards["Nest Ball"]["report_label"] == "Report a wrong effect"
