@@ -251,9 +251,9 @@ PER_THEIR_RETREAT = re.compile(
 # "If your opponent's Active Pokémon has no Retreat Cost, this attack does 80 more damage." (and "If the Defending Pokémon ...")
 NO_RETREAT_IF = re.compile(r"If (?:your opponent's Active Pokémon|the Defending Pokémon) has no Retreat Cost, this attack does (\d+) more damage\.")
 PLAYED = [re.compile(x) for x in (
-    r"Flip a coin until you get tails\. This attack does \d+ (?:more )?damage for each heads\.",
-    r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ damage for each heads\.",
-    r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more )?damage for each heads\.",
+    r"Flip a coin until you get tails\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
+    r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
+    r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
@@ -270,14 +270,14 @@ def attack_damage(attack, energy_count, flip):
     m = re.match(r"\d+", str(attack.get("damage") or ""))
     text = attack.get("effect") or ""
     base = int(m.group()) if m else int(g.group(1)) if (g := GUST_ATTACK.search(text)) and g.group(1) else 0
-    if m2 := re.search(r"Flip a coin until you get tails\. This attack does (\d+) (more )?damage for each heads", text):
+    if m2 := re.search(r"Flip a coin until you get tails\. This attack does (\d+) (?:(more )?damage for each heads|(?:damage )?times the number of heads)", text):
         heads = 0
         while heads < 20 and flip():
             heads += 1
         return (base if m2.group(2) else 0) + heads * int(m2.group(1))
-    if m2 := re.search(r"Flip a coin for each Energy attached to this Pokémon\. This attack does (\d+) damage for each heads", text):
+    if m2 := re.search(r"Flip a coin for each Energy attached to this Pokémon\. This attack does (\d+) (?:damage for each heads|(?:damage )?times the number of heads)", text):
         return int(m2.group(1)) * sum(flip() for _ in range(energy_count))
-    if m2 := re.search(rf"Flip {NUM} coins?\. This attack does (\d+) damage for each heads", text):
+    if m2 := re.search(rf"Flip {NUM} coins?\. This attack does (\d+) (?:damage for each heads|(?:damage )?times the number of heads)", text):     # "times the number of heads": Wizards-era (Fury Attack gym1-85, ptcg#44)
         return int(m2.group(2)) * sum(flip() for _ in range(coins(m2.group(1))))
     if m2 := re.search(rf"Flip {NUM} coins?\. This attack does (\d+) more damage for each heads", text):
         return base + int(m2.group(2)) * sum(flip() for _ in range(coins(m2.group(1))))

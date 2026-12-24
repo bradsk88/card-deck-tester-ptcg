@@ -2260,3 +2260,14 @@ def test_potion_removes_damage_counters():
     assert trainers.playable(mt, 0, card) and trainers.worth(mt, 0, card) > 0
     trainers.play(mt, 0, card)
     assert t.zone(0, "active")[0].marks == 10 and any(s["log"] == "A heals 20 damage from Embling." for s in t.steps)
+
+
+def test_wizards_times_the_number_of_heads_is_played():
+    """ptcg#44: Misty's Goldeen's Fury Attack (gym1-85) "does 10 damage times the number of heads" did its printed 10 with no coins."""
+    fury = {"name": "Fury Attack", "damage": "10×", "effect": "Flip 2 coins. This attack does 10 damage times the number of heads."}
+    assert effect_played(fury)
+    assert [attack_damage(fury, 0, iter(f).__next__) for f in ((True, True), (True, False), (False, False))] == [20, 10, 0]
+    for text in ("Flip a coin until you get tails. This attack does 10 damage times the number of heads.",
+                 "Flip 3 coins. This attack does 20 times the number of heads.",
+                 "Flip a coin for each Energy attached to this Pokémon. This attack does 20 damage times the number of heads."):
+        assert effect_played({"effect": text}), text
