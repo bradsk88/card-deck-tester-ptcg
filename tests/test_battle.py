@@ -194,6 +194,9 @@ def test_bravery_charm_adds_hp_to_a_basic():
     pk = next(x for x in t.pieces.values() if x.card.id == "Embling")
     pk.attached = [next(x for x in t.pieces.values() if x.card.id == "Bravery Charm")]
     assert m.hp(pk) == 110
+    # the HP beside it says what the card says and what the Charm adds: "60 + 50 HP"
+    ops = [o for s in t.steps for o in s["ops"] if o["op"] == "limit" and "base" in o]
+    assert ops and all(o["n"] - o["base"] == 50 for o in ops)
 
 
 # --- A person plays seat 0 (Table.choose) ------------------------------------------------

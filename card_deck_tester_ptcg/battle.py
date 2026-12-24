@@ -383,6 +383,7 @@ class Match:
     def __init__(self, table, raws):
         self.t, self.raws = table, raws
         table.limit, table.limit_label = self.hp, "HP"     # shown beside the Active's damage, Tools included
+        table.limit_base = lambda pk: int(self.raw(pk).get("hp") or 0)     # what the card says: "110 + 50 HP"
         table.looks = dict(LOOKS)                          # guard_tag adds "−N damage"
         table.card_report = self.played_report             # a Trainer in the discard: say it didn't do what it says
         self.supporter_turn = None
