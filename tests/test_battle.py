@@ -2244,3 +2244,19 @@ def test_base_set_poison_sting_is_played():
     assert effect_played(sting)
     m = INFLICT.search(sting["effect"])
     assert m and m.group("flip") and m.group("who") == "Defending Pokémon"
+
+
+def test_potion_removes_damage_counters():
+    """ptcg#43: Potion (base1-94) "Remove up to 2 damage counters from 1 of your Pokémon.", and the later Potions' and
+    Brock's counter wordings."""
+    for i, text in enumerate(("Remove 2 damage counters from 1 of your Pokémon (remove 1 damage counter if that Pokémon has only 1).",
+                              "Remove 1 damage counter from each of your Pokémon that has any damage counters on it.")):
+        assert trainers.plan(trainer(f"Counters {i}", "Item", text)), text
+    potion = {**trainer("Potion", "Item", "Remove up to 2 damage counters from 1 of your Pokémon."), "id": "base1-94"}   # plans cache by id
+    t, mt = trainer_table([potion])
+    card = next(x for x in t.zone(0, "hand") if x.card.id == "base1-94")
+    assert not trainers.playable(mt, 0, card)             # nothing damaged yet
+    t.mark(t.zone(0, "active")[0], 30)
+    assert trainers.playable(mt, 0, card) and trainers.worth(mt, 0, card) > 0
+    trainers.play(mt, 0, card)
+    assert t.zone(0, "active")[0].marks == 10 and any(s["log"] == "A heals 20 damage from Embling." for s in t.steps)

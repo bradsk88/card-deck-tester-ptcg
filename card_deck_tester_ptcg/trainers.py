@@ -772,6 +772,25 @@ def do_heal(mt, p, m, card):
             t.mark(y, max(0, y.marks - n))
 
 
+class _Counters:
+    """'Remove (up to) N damage counters from 1 of your Pokémon' as the heal it is: N0 damage (Potion base1-94, ptcg#43)."""
+    def __init__(self, m):
+        self.m = m
+
+    def group(self, i):
+        if i == 1:
+            return str(10 * num(self.m.group(1)))
+        return "each of your Pokémon" if self.m.group(2).startswith("each") else self.m.group(2)
+
+
+def counters_worth(mt, p, m, card):
+    return heal_worth(mt, p, _Counters(m), card)
+
+
+def do_heal_counters(mt, p, m, card):
+    do_heal(mt, p, _Counters(m), card)
+
+
 def self_damage_can(mt, p, m, card):
     return card.marks + 10 * num(m.group(1)) < mt.hp(card)
 
@@ -853,6 +872,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      do_self_damage, False),                   # an Ability's "put N damage counters on this Pokémon. If you do, ..."
     *[(pat, lambda mt, p, m, c, test=test: 0.0 if test(mt, p, m, c) else None, do, False) for pat, test, _, do in CONDS],
     (rf"Heal (\d+) damage from {HEAL_WHO}\.", heal_worth, do_heal, False),
+    (r"Remove (?:up to )?(\d+|a|an) damage counters? from (1 of your Pokémon|each of your Pokémon that has any damage counters on it)"
+     r"(?: \(remove 1 damage counter if that Pokémon has only 1\))?\.", counters_worth, do_heal_counters, False),    # Potion (base1-94)
     (r"Draw (a|\d+) cards?\.", lambda mt, p, m, c: draw_worth(mt, p, num(m.group(1)), hand_left(mt, p, c)), do_draw, False),
     (r"If your opponent has (\d+) or fewer Prize cards remaining, draw (\d+) more cards\.", ZERO, do_more, False),
     (r"Draw cards until you have (?:(\d+) more cards? in your hand than your opponent|the same number of cards in your hand as your opponent)\.",
@@ -1055,13 +1076,14 @@ CHOSEN_FOR_YOU = {}
 CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_self_damage: self_damage_can,
-       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
+       do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
 CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
+           do_heal_counters: lambda m: "None of your Pokémon has damage counters",
            do_heal: lambda m: {"this Pokémon": "This Pokémon has", "your Active Pokémon": "Your Active Pokémon has"}.get(m.group(2), "None of your Pokémon has")
                               + (" no damage counters" if m.group(2) in ("this Pokémon", "your Active Pokémon") else " damage counters"),
            **{do: why for _, _, why, do in CONDS},
