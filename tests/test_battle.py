@@ -2145,12 +2145,12 @@ def test_older_energy_discard_wordings_name_the_attacker():
 
 def test_older_switch_and_gust_wordings_are_played():
     """Switch (base1-95, dev's 2026-12-23 20:07 shot: "Why can't I use this?"), ex-era Switch, Lysandre, Guzma."""
-    for text in ("Switch 1 of your own Benched Pokémon with your Active Pokémon.", "Switch 1 of your Benched Pokémon with your Active Pokémon.",
+    for i, text in enumerate(("Switch 1 of your own Benched Pokémon with your Active Pokémon.", "Switch 1 of your Benched Pokémon with your Active Pokémon.",
                  "Switch 1 of your Active Pokémon with 1 of your Benched Pokémon.",
                  "Switch 1 of your opponent's Benched Pokémon with his or her Active Pokémon.",
                  "Switch 1 of your opponent’s Benched Pokémon with their Active Pokémon. If you do, switch your Active Pokémon with 1 of your "
-                 "Benched Pokémon."):
-        assert trainers.plan(trainer("T", "Item", text)), text
+                 "Benched Pokémon.")):
+        assert trainers.plan(trainer(f"Switch {i}", "Item", text)), text     # its own id: plans cache by id
 
 
 def test_lass_shows_both_hands_and_shuffles_every_trainer_back():
@@ -2203,14 +2203,14 @@ def test_old_trainers_with_no_type_get_one_from_their_text():
 
 def test_gust_of_wind_and_the_coin_flip_gusts_are_played():
     """Gust of Wind (base1-93, ptcg#41), and its coin-flip siblings Pokémon Catcher and Pokémon Reversal."""
-    for text in ("Choose 1 of your opponent's Benched Pokémon and switch it with his or her Active Pokémon.",
+    for i, text in enumerate(("Choose 1 of your opponent's Benched Pokémon and switch it with his or her Active Pokémon.",
                  "Flip a coin. If heads, switch 1 of your opponent’s Benched Pokémon with his or her Active Pokémon.",
                  "Flip a coin. If heads, switch in 1 of your opponent's Benched Pokémon to the Active Spot.",
                  "Flip a coin. If heads, choose 1 of your opponent's Benched Pokémon, and switch it with your opponent's Active Pokémon.",
                  "Flip a coin. If heads, choose 1 of your opponent's Benched Pokémon and switch it with 1 of the Defending Pokémon. Your "
                  "opponent chooses the Defending Pokémon to switch.",
-                 "Choose 1 of your opponent's Benched Pokémon. Flip a coin. If heads, switch that Pokémon with the Defending Pokémon."):
-        assert trainers.plan(trainer("T", "Item", text)), text
+                 "Choose 1 of your opponent's Benched Pokémon. Flip a coin. If heads, switch that Pokémon with the Defending Pokémon.")):
+        assert trainers.plan(trainer(f"Gust {i}", "Item", text)), text     # its own id: plans cache by id
     flip = trainers.plan(trainer("Pokémon Catcher", "Item", "Flip a coin. If heads, switch in 1 of your opponent's Benched Pokémon to the Active Spot."))
     assert flip[0][0][2] is trainers.do_flip_gust
 
