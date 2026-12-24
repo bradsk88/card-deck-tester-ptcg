@@ -2189,3 +2189,58 @@ def test_every_card_gets_a_report_unexpected_behaviour_link():
     assert q["title"] == ["Battles: Embling (Embling) did something unexpected"]
     assert "> Ember: 30" in q["body"][0] and "report" not in cards["Embling"]
     assert cards["Nest Ball"]["odd"] and cards["Nest Ball"]["report_label"] == "Report a wrong effect"
+
+
+def test_old_trainers_with_no_type_get_one_from_their_text():
+    """TCGdex gives 221 Wizards-era Trainers no trainerType (Gust of Wind base1-93, ptcg#41: "NO action available"), so
+    battles never offered them; their rule text says which kind they are."""
+    from card_deck_tester_ptcg.tcgdex import trainer_kind
+    assert trainer_kind("Choose 1 of your opponent's Benched Pokémon and switch it with his or her Active Pokémon.") == "Item"
+    assert trainer_kind("This card stays in play when you play it. Discard this card if another Stadium card comes into play. "
+                        "Once during each player's turn ...") == "Stadium"
+    assert trainer_kind("Attach Focus Band to 1 of your Pokémon that doesn't have a Pokémon Tool attached to it. ...") == "Tool"
+
+
+def test_gust_of_wind_and_the_coin_flip_gusts_are_played():
+    """Gust of Wind (base1-93, ptcg#41), and its coin-flip siblings Pokémon Catcher and Pokémon Reversal."""
+    for text in ("Choose 1 of your opponent's Benched Pokémon and switch it with his or her Active Pokémon.",
+                 "Flip a coin. If heads, switch 1 of your opponent’s Benched Pokémon with his or her Active Pokémon.",
+                 "Flip a coin. If heads, switch in 1 of your opponent's Benched Pokémon to the Active Spot.",
+                 "Flip a coin. If heads, choose 1 of your opponent's Benched Pokémon, and switch it with your opponent's Active Pokémon.",
+                 "Flip a coin. If heads, choose 1 of your opponent's Benched Pokémon and switch it with 1 of the Defending Pokémon. Your "
+                 "opponent chooses the Defending Pokémon to switch.",
+                 "Choose 1 of your opponent's Benched Pokémon. Flip a coin. If heads, switch that Pokémon with the Defending Pokémon."):
+        assert trainers.plan(trainer("T", "Item", text)), text
+    flip = trainers.plan(trainer("Pokémon Catcher", "Item", "Flip a coin. If heads, switch in 1 of your opponent's Benched Pokémon to the Active Spot."))
+    assert flip[0][0][2] is trainers.do_flip_gust
+
+
+def test_gust_of_wind_from_tcgdex_with_no_type_is_offered_and_played():
+    """ptcg#41: Gust of Wind (base1-93) comes from TCGdex with trainerType None; filled in, a person can play it."""
+    import asyncio
+    from card_deck_tester_ptcg.tcgdex import TcgdexClient
+    gust = {"id": "base1-93", "name": "Gust of Wind", "category": "Trainer", "trainerType": None,
+            "effect": "Choose 1 of your opponent's Benched Pokémon and switch it with his or her Active Pokémon."}
+    client = TcgdexClient(None)
+    async def raw(card_id):
+        return gust
+    client._raw = raw
+    filled = asyncio.run(client.card("base1-93"))
+    assert filled["trainerType"] == "Item"
+    t, mt = trainer_table([filled])
+    benched = t.zone(1, "deck")[0]
+    t.move(benched, "bench")
+    t.humans = {0}
+    card = next(x for x in t.zone(0, "hand") if x.card.id == "base1-93")
+    assert trainers.playable(mt, 0, card)
+    trainers.play(mt, 0, card)          # one Benched card: it comes in unasked
+    assert t.zone(1, "active") == [benched] and any(s["log"] == "A plays Gust of Wind." for s in t.steps)
+
+
+def test_base_set_poison_sting_is_played():
+    """ptcg#42: Weedle (base1-69)'s "Flip a coin. If heads, Defending Pokémon is now Poisoned." (no "The")."""
+    from card_deck_tester_ptcg.battle import INFLICT
+    sting = {"name": "Poison Sting", "cost": ["Grass"], "damage": "10", "effect": "Flip a coin. If heads, Defending Pokémon is now Poisoned."}
+    assert effect_played(sting)
+    m = INFLICT.search(sting["effect"])
+    assert m and m.group("flip") and m.group("who") == "Defending Pokémon"

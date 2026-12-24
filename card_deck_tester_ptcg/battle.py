@@ -157,9 +157,9 @@ LOOKS = {"Asleep": "left", "Paralyzed": "right", "Confused": "upside-down", "Poi
 TURNED = ("Asleep", "Confused", "Paralyzed")        # a Pokémon has one of these at a time (a new one replaces the old)
 PINNED = "Can't retreat"                           # tag on a Pokémon an attack stops retreating next turn (PIN)
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
-# "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "The Defending Pokémon
-# is now ...", "This Pokémon is now Asleep.", after a heads or not, one to three of them
-INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>[Tt]he Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
+# "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "(The) Defending Pokémon
+# is now ..." (Base Set's has no "The": Weedle base1-69, ptcg#42), "This Pokémon is now Asleep.", after a heads or not, one to three of them
+INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>(?:[Tt]he )?Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
                      rf"Pokémon|[Tt]his Pokémon) is now {_COND}(?:(?:,| and)(?: is now)? {_COND})?(?:,? and(?: is now)? {_COND})?\.")
 # A stronger Poison, after the sentence that inflicts it (Tormenting Poison, Ariados me06-059; Poison Fang, Toxic, Triple Poison):
 # N damage counters at each Pokémon Checkup instead of 1; groups 1, 2, 4 the counters, 3 the damage (N0)

@@ -46,6 +46,10 @@ class TcgdexClient:
             evo = await self.evolution(raw.get("name", ""))
             if evo:
                 raw = {**raw, "stage": evo[0], "evolveFrom": evo[1]}
+        if raw and raw.get("category") == "Trainer" and not raw.get("trainerType"):
+            # Wizards-era Trainers come with no trainerType (221 of 3,086, e.g. Gust of Wind base1-93): battles never
+            # offered them; the card's own rule text says which kind it is, else it plays as an Item
+            raw = {**raw, "trainerType": trainer_kind(raw.get("effect"))}
         if raw and raw.get("category") == "Energy" and not raw.get("image"):
             # The newest basic Energy (sve-004 Lightning Energy, mee-004) come with no picture: an Energy plays the
             # same in every printing, so it shows the newest one that has one
@@ -162,6 +166,19 @@ class TcgdexClient:
                 break
         self.cache.set(key, prev)
         return prev or None
+
+
+def trainer_kind(effect):
+    """The kind of an old Trainer with no trainerType, from its rule text: "This card stays in play when you play it"
+    is a Stadium, "...doesn't have a Pokémon Tool attached to it" a Tool, any other an Item."""
+    effect = effect or ""
+    if "Supporter card each turn" in effect:
+        return "Supporter"
+    if "stays in play when you play it" in effect or "another Stadium card comes into play" in effect:
+        return "Stadium"
+    if "Pokémon Tool" in effect:
+        return "Tool"
+    return "Item"
 
 
 def _number_variants(number):
