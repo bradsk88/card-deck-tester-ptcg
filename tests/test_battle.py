@@ -2139,3 +2139,13 @@ def test_older_energy_discard_wordings_name_the_attacker():
         assert t.pending["prompt"] == "Choose an Energy to discard from Charmander"
         assert sorted(o["label"] for o in t.pending["options"]) == ["Fire Energy", "Water Energy"]          # no "Take none": a cost
     assert not effect_played({"effect": "Discard an Energy card attached to the Defending Pokémon."})
+
+
+def test_older_switch_and_gust_wordings_are_played():
+    """Switch (base1-95, dev's 2026-12-23 20:07 shot: "Why can't I use this?"), ex-era Switch, Lysandre, Guzma."""
+    for text in ("Switch 1 of your own Benched Pokémon with your Active Pokémon.", "Switch 1 of your Benched Pokémon with your Active Pokémon.",
+                 "Switch 1 of your Active Pokémon with 1 of your Benched Pokémon.",
+                 "Switch 1 of your opponent's Benched Pokémon with his or her Active Pokémon.",
+                 "Switch 1 of your opponent’s Benched Pokémon with their Active Pokémon. If you do, switch your Active Pokémon with 1 of your "
+                 "Benched Pokémon."):
+        assert trainers.plan(trainer("T", "Item", text)), text

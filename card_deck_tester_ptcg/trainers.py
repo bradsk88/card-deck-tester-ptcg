@@ -848,9 +848,11 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      look_worth, do_look, False),
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
      r"\{\3\} Pokémon in any way you like\. Shuffle the other cards back into your deck\.", generator_worth, do_generator, False),
-    (r"Switch your Active Pokémon with 1 of your Benched Pokémon\.", switch_worth, do_switch, True),
+    (r"(?:If you do, s|S)witch (?:your Active Pokémon with 1 of your Benched Pokémon|1 of your (?:own )?Benched Pokémon with your Active "
+     r"Pokémon|1 of your Active Pokémon with 1 of your Benched Pokémon)\.", switch_worth, do_switch, True),    # Switch (base1-95), Guzma
     (EVOLVE_SEARCH, evolve_search_worth, do_evolve_search, False),
-    (r"Switch in 1 of your opponent's Benched Pokémon to the Active Spot\.|Switch 1 of your opponent's Benched Pokémon with their Active Pokémon\.",
+    (r"Switch in 1 of your opponent['’]s Benched Pokémon to the Active Spot\.|Switch 1 of your opponent['’]s Benched Pokémon with (?:their|his or "
+     r"her) Active Pokémon\.",
      gust_worth, do_gust, True),
     (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)"     # Ryme, Sabrina
      r"|Your opponent switches (?:their|his or her) Active Pokémon with 1 of (?:their|his or her) Benched Pokémon\.", ZERO, do_switch_out, False),  # Repel, Pokémon Circulator
