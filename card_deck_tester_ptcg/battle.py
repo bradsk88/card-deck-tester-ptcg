@@ -1168,7 +1168,7 @@ class Match:
         n = len(self.energies(a))
         if "Confused" in a.tags and not t.flip(f"{self.name(a)} is Confused"):
             with t.step(f"{self.name(a)} is Confused: tails, so instead of {atk.get('name')} it does 30 damage to itself.", p):
-                t.mark(a, a.marks + 30)
+                t.mark(a, a.marks + 30, by="Confused")
             return a.marks >= self.hp(a) and self.knock_out(o, a)
         if why := self.does_nothing(a, atk):
             with t.step(f"{self.name(a)} uses {atk.get('name')}, which does nothing: {why}.", p):
@@ -1480,10 +1480,10 @@ class Match:
                 if "Poisoned" in x.tags:
                     hurt = 10 * x.state.get("poison", 1)
                     with t.step(f"{name} is Poisoned: {hurt} damage.", side):
-                        t.mark(x, x.marks + hurt)
+                        t.mark(x, x.marks + hurt, by="Poisoned")
                 if "Burned" in x.tags:
                     with t.step(f"{name} is Burned: 20 damage.", side):
-                        t.mark(x, x.marks + 20)
+                        t.mark(x, x.marks + 20, by="Burned")
                         heads = t.flip(f"{name} is Burned")
                         with t.step("Heads: it is no longer Burned." if heads else "Tails: it is still Burned."):
                             if heads:
