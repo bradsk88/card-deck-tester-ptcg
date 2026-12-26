@@ -31,6 +31,16 @@ class PokemonTCG(Game):
     def resource_label(self, resource):
         return rules.resource_label(resource)
 
+    def card_kinds(self, card):
+        """A Pokémon's types as Energy symbols (Deck Lab keeps a deck to its Energy types): none for Colorless, which
+        fits any deck; a type with no Energy (Dragon) by its name, so only an attack cost the deck pays brings it in."""
+        if card.section != "pokemon":
+            return None
+        names = card.attrs.get("type_names") or []
+        if not names:
+            return None
+        return {rules.TYPE_SYMBOL.get(n, n) for n in names if n != "Colorless"}
+
     async def get_card(self, card_id):
         raw = await self.tcgdex.card(card_id)
         return overrides.fix_card(raw, rules.to_card(raw)) if raw else None
