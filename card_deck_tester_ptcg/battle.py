@@ -54,6 +54,14 @@ LOCK = re.compile(r"(?:(?:Flip a coin\. )?(?P<flip>If tails, ))?(?:(?<!If you do
 # wordings name the attacker; a name holds no "."), "Discard a {R} Energy ... or this attack does nothing"
 DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+|\{\w\}) )?Energy(?: cards?)? (?:from|attached to) (?:this Pokémon|[A-Z][^.{}]*?)"
                      r"(?: in order (?:to )?use this attack| or this attack does nothing)?\.")
+# "Discard a Basic {G} Energy card from your hand. If you can't, this attack does nothing." (Power Shot, Decidueye
+# sv06.5-005, ptcg#51) and its siblings, some with no "does nothing" (Hidden Power: "Discard a card from your hand."):
+# group 1 how many, "kind" what (see trainers.kind_test; "card": any), "nothing" set when too few means no attack, "draw"
+# how many cards it then draws if it discarded (Cycle Draw: "If you do, draw 3 cards.")
+HAND_COST = re.compile(r"(?:^|(?<=\. ))Discard (a|an|\d+) (?P<kind>[^.]+?) from your hand(?:(?P<nothing>\. If you can['’]t(?: discard (?:a card|\d+ cards)"
+                       r"(?: in this way)?)?, this attack does nothing\.| or this attack does nothing\.|\. \(If you can['’]t discard (?:a card|\d+ cards)"
+                       r"(?: from your hand)?, this attack does nothing\.\)|\. If you don['’]t, this attack does nothing\.)|\.(?: If you do, draw "
+                       r"(?P<draw>a|\d+) cards?\.)?)")
 # Effects on the attacker, the defender or the hands that need no choice (see Match.effects and Match.damage)
 SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
@@ -245,6 +253,43 @@ IF_ENERGY_IN_PLAY = re.compile(rf"If you have (?:at least )?(\d+) (?:\{{([GRWLPF
 PER_ENERGY_ALL = re.compile(rf"This attack does (\d+) (more )?damage for each (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy attached to all of "
                             r"your (opponent's )?(?:(\w+'s) )?Pokémon\.")
 PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
+# "This attack does 20 damage for each Pokémon in your discard pile that has the United Wings attack." (Dartrix sv06.5-004,
+# ptcg#50) and the other counts of a discard pile (~110 attacks: Mad Party, Bee Revenge, "{P} Pokémon", "Supporter card",
+# "Tatsugiri"): group 1 how much, 2 "more " (or the older "Does 10 damage plus"), "kind" what it counts (see discard_kind),
+# 4 "opponent's " (their pile), "atk" the attack the counted Pokémon have, "cap" the most it adds
+PER_DISCARD = re.compile(r"(?:This attack does|Does) (?:\d+ damage plus )?(\d+) (more )?damage for each (?P<kind>.+?) in your (opponent['’]s )?"
+                         r"discard pile(?: that has? the (?P<atk>[\w'’ -]+?) attack)?\.(?: You can['’]t add more than (?P<cap>\d+) damage in this way\.)?")
+class _Probe:
+    """A stand-in Match for asking trainers.kind_test only whether it understands a kind."""
+    def __getattr__(self, name):
+        return lambda *args: None
+
+
+def known_kind(kind):
+    return trainers.kind_test(_Probe(), kind) is not None
+
+
+def hand_card_word(m):
+    """'Basic {G} Energy card' for a HAND_COST match's kind ('card' for any)."""
+    return (re.sub(r"\s*\bcards?$", "", m.group("kind")) + " card").strip()
+
+
+TRAITS = {"Ancient", "Future", "Team Plasma", "Prism Star"}     # printed on the card, not in TCGdex's data: not counted
+
+
+def discard_kind(kind):
+    """A test (mt, card) for the cards a PER_DISCARD count names ("type": each type of basic Energy counts once), or
+    None if not understood: a kind trainers.kind_test knows, or card names ("Magikarp and Gyarados", "Leon card")."""
+    kind = {"Basic Pokémon and each Evolution card": "Pokémon"}.get(kind, kind)
+    if kind == "type of basic Energy card":
+        return "type"
+    if known_kind(kind):
+        return lambda mt, x: trainers.kind_test(mt, kind)(x)
+    names = [n for n in re.split(r",? and |, ", re.sub(r" cards?$", "", kind)) if n]
+    word = r"(?:[A-Z][\w'’.-]*|ex|of|the)"
+    if names and all(re.fullmatch(rf"[A-Z][\w'’.-]*(?: {word})*", n) and not n.endswith(" Pokémon") for n in names) and not TRAITS & set(names):
+        return lambda mt, x: mt.name(x) in names
+    return None
 # "This attack does 30 more damage for each {C} in your opponent's Active Pokémon's Retreat Cost." (Superpowered Throw,
 # Heracross sv01-002; ~65 attacks, older "Defending Pokémon" wordings too): "n"/"tn" how much for each, "how" more/less,
 # "minus" (printed damage minus); the count is the Retreat Cost now (0 when an Ability takes it away)
@@ -351,8 +396,10 @@ def battle_gaps(raw):
 
 
 def effect_played(attack):
-    """Whether all of the attack's text is played (see PLAYED)."""
+    """Whether all of the attack's text is played (see PLAYED; PER_DISCARD and HAND_COST only for kinds of cards known)."""
     text = attack.get("effect") or ""
+    text = PER_DISCARD.sub(lambda m: "" if discard_kind(m.group("kind")) else m.group(), text)
+    text = HAND_COST.sub(lambda m: "" if known_kind(m.group("kind")) else m.group(), text)
     for pattern in PLAYED:
         text = pattern.sub("", text)
     return not text.strip()
@@ -624,6 +671,12 @@ class Match:
                 return "the opponent's Active Pokémon isn't a Pokémon-EX"
         if NOT_CONFUSED_IF.search(text) and "Confused" not in a.tags:
             return "it isn't Confused"
+        if (m := HAND_COST.search(text)) and m.group("nothing"):
+            n, cards = self.hand_cost(p, m)
+            if cards is not None and len(cards) < n:
+                word = hand_card_word(m)
+                return (f"{t.names[p]} has no {word} in hand to discard" if not cards else
+                        f"{t.names[p]} has only {len(cards)} {word}{'' if len(cards) == 1 else 's'} in hand, not {n}")
         return None
 
     def best_attack_need(self, piece, extra=()):
@@ -707,6 +760,9 @@ class Match:
         if m := PER_THEIR_BENCH.search(text):
             per = int(m.group(1)) * len(self.t.zone(d.owner, "bench"))
             base = base + per if m.group(2) else per
+        if m := PER_DISCARD.search(text):
+            per = min(int(m.group(1)) * self.discard_count(d.owner if m.group(4) else a.owner, m), int(m.group("cap") or 10**6))
+            base = base + per if m.group(2) else per
         if (m := PER_THEIR_RETREAT.search(text)) and d is not None:
             per = int(m.group("n") or m.group("tn")) * self.retreat_cost(d)
             base = max(0, base - per) if m.group("minus") or m.group("how") == "less " else base + per if m.group("how") else per
@@ -743,6 +799,41 @@ class Match:
         if (m := IF_FEW_IN_HAND.search(text)) and len(hand) <= int(m.group(1)):
             base += int(m.group(2))
         return base + trainers.tool_damage(self, a, d) if base else base
+
+    def discard_count(self, p, m):
+        """How many cards in `p`'s discard pile a PER_DISCARD match counts (0 for a kind not understood)."""
+        test, pile = discard_kind(m.group("kind")), self.t.zone(p, "discard")
+        if test == "type":
+            return len({t for x in pile if is_basic_energy(self.raw(x)) for t in energy_provides(self.raw(x))})
+        if test is None:
+            return 0
+        atk = m.group("atk")
+        return sum(1 for x in pile if test(self, x) and (not atk or any(y and y.get("name") == atk for y in self.attacks(x))))
+
+    def hand_cost(self, p, m):
+        """(how many, the cards in `p`'s hand that may pay) for a HAND_COST match; the cards are None for a kind not understood."""
+        n = trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1))
+        test = trainers.kind_test(self, m.group("kind"))
+        return n, test and [x for x in self.t.zone(p, "hand") if test(x)]
+
+    def pay_hand_cost(self, a, atk):
+        """`a`'s attack's cost of cards from the hand (HAND_COST): a person picks them, the AI those it needs least."""
+        t, p = self.t, a.owner
+        if not (m := HAND_COST.search(atk.get("effect") or "")):
+            return
+        n, cards = self.hand_cost(p, m)
+        if not cards:
+            return
+        n = min(n, len(cards))
+        got = trainers.choose_cards(self, p, cards, n, f"Choose {'a' if n == 1 else n} {hand_card_word(m)}{'' if n == 1 else 's'} to discard for {atk.get('name')}",
+                                    ai=sorted(cards, key=lambda x: trainers.need(self, p, x))[:n], exact=True)
+        with t.step(f"{t.names[p]} discards {', '.join(self.name(x) for x in got)} from their hand.", p):
+            for x in got:
+                t.move(x, "discard")
+        if got and (k := m.group("draw")):
+            k = trainers.count(k) if k == "a" else int(k)
+            with t.step(f"{t.names[p]} draws {self.plural(k, 'card')}.", p):
+                t.draw(p, k)
 
     def kind_of(self, kind):
         """A test for a card kind an attack counts: Trainer, Supporter or Energy."""
@@ -1155,6 +1246,12 @@ class Match:
             worth += 25 * (0.5 if m.group("flip") else 1)
         if m := LOCK.search(text):
             worth -= 20 * (0.5 if m.group("flip") else 1)
+        if m := HAND_COST.search(text):
+            n_cost, cards = self.hand_cost(p, m)
+            worth -= 10 * n_cost
+            if cards and (k := m.group("draw")):
+                v = trainers.draw_worth(self, p, 1 if k == "a" else int(k), len(t.zone(p, "hand")) - n_cost)
+                worth += -40 if v is None else 8 * v
         if m := DISCARD.search(text):
             worth -= 15 * (len(self.energies(a)) if m.group(1) == "all" else trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1)))
         return worth
@@ -1178,6 +1275,7 @@ class Match:
             return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             spot = t.reveal(a, atk.get("name", ""))
+            self.pay_hand_cost(a, atk)                  # first: "Discard a Basic {G} Energy card from your hand. If you can't, ..."
             if g := GUST_ATTACK.search(atk.get("effect") or ""):
                 if t.zone(o, "bench"):
                     d = self.attack_gust(p, a, atk, n)

@@ -2362,3 +2362,98 @@ def test_pluspower_adds_10_to_this_turns_attack():
         d.marks = 0
         mt.strike(0, mt.attacks(a)[0])
         assert d.marks == 30                            # the next turn: gone
+
+
+def test_damage_for_each_card_in_a_discard_pile():
+    """United Wings (Dartrix sv06.5-004, ptcg#50) and its siblings (~110 attacks): Pokémon with an attack, a type, a kind,
+    card names, the opponent's pile; a trait TCGdex doesn't hold stays unplayed."""
+    wings = mon("Rowlet", attacks=[("United Wings", ["Colorless"], "20×", "This attack does 20 damage for each Pokémon in your discard pile "
+                                    "that has the United Wings attack.")])
+    other = mon("Pidgey", attacks=[("Gust", ["Colorless"], "10", None)])
+    grass = energy("Grass")
+
+    def hit(text, damage, mine=(), theirs=()):
+        att = mon("Att", attacks=[("Go", ["Colorless"], damage, text)])
+        t, mt, a, d = table_with(att, mon("Big", 500), deck=[*mine, *theirs])
+        for x in t.zone(0, "deck")[:len(mine)]:
+            t.move(x, "discard")
+        for x in list(t.zone(0, "deck")):          # theirs: moved to the opponent's pile
+            t.move(x, "discard")
+            t.players[0]["discard"].remove(x)
+            x.owner = 1
+            t.players[1]["discard"].append(x)
+        assert effect_played(mt.attacks(a)[0]), text
+        mt.strike(0, mt.attacks(a)[0])
+        return d.marks
+    text = "This attack does 20 damage for each Pokémon in your discard pile that has the United Wings attack."
+    assert hit(text, "20×", [wings, wings, other, grass]) == 40
+    assert hit(text, "20×", [other]) == 0
+    assert hit("This attack does 10 more damage for each Pokémon in your discard pile.", "10+", [wings, other, grass]) == 30
+    assert hit("This attack does 30 damage for each {G} Pokémon in your discard pile.", "30×", [SPROUT, other]) == 30
+    assert hit("This attack does 20 more damage for each Supporter card in your discard pile.", "20+", [RESEARCH, NEST]) == 40
+    assert hit("This attack does 20 damage for each Basic {G} Energy card in your discard pile.", "20×", [grass, grass, FIRE]) == 40
+    assert hit("This attack does 30 damage for each Rowlet in your discard pile.", "30×", [wings, other]) == 30
+    assert hit("This attack does 10 more damage for each Rowlet and Pidgey in your discard pile.", "10+", [wings, other]) == 30
+    assert hit("Does 10 damage plus 10 more damage for each Basic Pokémon and each Evolution card in your discard pile.", "10+",
+               [wings, other]) == 30
+    assert hit("This attack does 10 more damage for each type of basic Energy card in your discard pile.", "10+", [grass, grass, FIRE]) == 30
+    assert hit("This attack does 20 damage for each Energy card in your opponent's discard pile.", "20×", [], [grass, FIRE]) == 40
+    assert hit("This attack does 20 more damage for each Pokémon in your discard pile. You can't add more than 40 damage in this way.", "10+",
+               [wings, other, wings]) == 50
+    assert not effect_played({"effect": "This attack does 20 more damage for each Ancient card in your discard pile."})
+    assert not effect_played({"effect": "This attack does 20 more damage for each Single Strike Pokémon in your discard pile."})
+
+
+def test_power_shot_discards_from_the_hand_or_does_nothing():
+    """Power Shot (Decidueye sv06.5-005, ptcg#51) and its siblings: the cost is paid from the hand (a person picks, the AI
+    what it needs least); with too few, the attack does nothing; without "does nothing" it still hits."""
+    from card_deck_tester.battle import Pending
+    shot = mon("Decidueye", attacks=[("Power Shot", ["Grass"], "170", "Discard a Basic {G} Energy card from your hand. If you can't, "
+                                      "this attack does nothing.")])
+    grass = energy("Grass")
+
+    def table(hand):
+        t, mt, a, d = table_with(shot, mon("Big", 500), deck=hand)
+        for x in list(t.zone(0, "deck")):
+            t.move(x, "hand")
+        return t, mt, a, d
+    t, mt, a, d = table([grass, FIRE, grass])
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 170 and [mt.name(x) for x in t.zone(0, "discard")] == ["Grass Energy"]
+    assert sorted(mt.name(x) for x in t.zone(0, "hand")) == ["Fire Energy", "Grass Energy"]
+    t, mt, a, d = table([FIRE])
+    assert mt.does_nothing(a, mt.attacks(a)[0]) == "A has no Basic {G} Energy card in hand to discard"
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 0 and len(t.zone(0, "hand")) == 1
+    t, mt, a, d = table([grass, grass])
+    t.humans, t.choices = {0}, []
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose a Basic {G} Energy card to discard for Power Shot"
+    assert not any(o["id"] == "done" for o in t.pending["options"])      # a cost: no Take none
+    slash = {"effect": "Discard 2 Basic {R} Energy cards from your hand. If you can't discard 2 cards in this way, this attack does nothing."}
+    assert effect_played(slash)
+    t, mt, a, d = table_with(mon("Att", attacks=[("Slash", ["Colorless"], "100", slash["effect"])]), mon("Big", 500), deck=[FIRE])
+    t.move(t.zone(0, "deck")[0], "hand")
+    assert mt.does_nothing(a, mt.attacks(a)[0]) == "A has only 1 Basic {R} Energy card in hand, not 2"
+    hidden = mon("Unown", attacks=[("Hidden Power", ["Colorless"], "30", "Discard a card from your hand.")])
+    t, mt, a, d = table_with(hidden, mon("Big", 500))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 30                         # nothing to discard: it still hits
+    assert not effect_played({"effect": "Discard a Team Plasma card from your hand."})
+    cycle = mon("Att", attacks=[("Cycle Draw", ["Colorless"], "", "Discard a card from your hand. If you do, draw 3 cards.")])
+    t, mt, a, d = table_with(cycle, mon("Big", 500), deck=[FIRE, grass, grass, grass, FIRE])
+    t.move(t.zone(0, "deck")[0], "hand")
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(t.zone(0, "hand")) == 3 and len(t.zone(0, "discard")) == 1
+    t, mt, a, d = table_with(cycle, mon("Big", 500), deck=[FIRE, grass])
+    mt.strike(0, mt.attacks(a)[0])
+    assert len(t.zone(0, "hand")) == 0           # nothing discarded: no draw
+    for text in ("Discard a card from your hand. (If you can't discard a card from your hand, this attack does nothing.)",
+                 "Discard a card from your hand. If you don't, this attack does nothing."):
+        assert effect_played({"effect": text}), text
+        t, mt, a, d = table_with(mon("Att", attacks=[("Go", ["Colorless"], "50", text)]), mon("Big", 500))
+        assert mt.does_nothing(a, mt.attacks(a)[0]) == "A has no card in hand to discard"
