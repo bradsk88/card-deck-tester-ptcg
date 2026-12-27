@@ -2532,3 +2532,19 @@ def test_bravery_charm_adds_hp_only_while_the_pokemon_is_basic():
     assert mt.hp(evo) == 120                              # the Charm stays attached, adding nothing
     cape = trainer("Hero's Cape", "Tool", "The Pokémon this card is attached to gets +100 HP.")
     assert [g["text"] for g in battle_gaps(cape)] == ["Not played in test battles"]
+
+
+def test_shred_ignores_damage_cuts_and_guards_on_the_defender_but_not_weakness():
+    """Shred (Koraidon sv05-119, ptcg#57): 'isn't affected by any effects on your opponent's Active Pokémon'."""
+    from card_deck_tester_ptcg.battle import battle_gaps
+    shred = {"name": "Shred", "damage": 130, "effect": "This attack's damage isn't affected by any effects on your opponent's Active Pokémon."}
+    old = {"name": "Old Shred", "damage": 60, "effect": "This attack’s damage isn’t affected by any effects on the Defending Pokémon."}
+    plain = {"name": "Hit", "damage": 130}
+    shell = with_ability({**mon("Shell", 300, types=("Grass",)), "weaknesses": [{"type": "Fire", "value": "×2"}]},
+                         "This Pokémon takes 30 less damage from attacks (after applying Weakness and Resistance).")
+    t, mt, a, d = table_with(mon("Kora", types=("Fire",)), shell)
+    assert mt.adjusted(130, a, d, plain) == 230 and mt.adjusted(130, a, d, shred) == 260 and mt.adjusted(60, a, d, old) == 120
+    d.state["guard"] = (t.turn, None, False)                 # "prevent all damage done to this Pokémon" this turn
+    assert mt.adjusted(130, a, d, plain) == 0 and mt.adjusted(130, a, d, shred) == 260
+    kora = {**mon("Koraidon"), "attacks": [shred]}
+    assert not battle_gaps(kora)

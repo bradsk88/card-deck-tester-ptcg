@@ -334,6 +334,10 @@ NO_RETREAT_IF = re.compile(r"If (?:your opponent's Active Pokémon|the Defending
 # how many heads, "plus"/"more" add to the printed damage, else the damage is that much)
 TIER = re.compile(r"If (?:(\d+|all|both) of them (?:is|are)|(both) are) heads, this attack does (\d+ damage plus )?(\d+) (more )?damage\.")
 TIERS = re.compile(r"Flip (\d+) coins\.((?: " + TIER.pattern + r")+)")
+# "This attack's damage isn't affected by any effects on your opponent's Active Pokémon." (Shred, Koraidon sv05-119, ptcg#57;
+# 124 printings, and 10 more on "the Defending Pokémon"): damage cuts and guards on it don't apply; Weakness and Resistance do
+SHRED = re.compile(r"This attack[’']s damage isn[’']t affected by any effects on (?:your opponent[’']s Active Pokémon|the Defending Pokémon)\.")
+
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
@@ -342,7 +346,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -731,16 +735,18 @@ class Match:
                 best = (missing(a.get("cost") or [], e), d)
         return best or (99, 0)
 
-    def adjusted(self, damage, attacker, defender):
+    def adjusted(self, damage, attacker, defender, atk=None):
         """`damage` after reductions, Weakness, Resistance and guards; `self.why` says what changed it and `self.calc`
-        writes it as a sum for the attack's spotlight ("50×2", "40−10", "(50−10)×2"), None when nothing did."""
+        writes it as a sum for the attack's spotlight ("50×2", "40−10", "(50−10)×2"), None when nothing did. An attack
+        `atk` that SHRED says isn't affected by effects on the defender skips its reductions and guards."""
+        pierce = bool(atk and SHRED.search(atk.get("effect") or ""))
         types = set(self.raw(attacker).get("types") or [])
         self.why, calc, ops = [], str(damage or 0), 0     # "Weakness ×2", "Resistance −30": said after the attack's damage
         def less(n):
             nonlocal calc, ops
             if n:
                 calc, ops = f"{calc}−{n}", ops + 1
-        before = self.less_damage(attacker, defender, "before") if damage else 0
+        before = self.less_damage(attacker, defender, "before") if damage and not pierce else 0
         out = max(0, damage - before) if damage else damage
         less(before)
         for w in (self.raw(defender).get("weaknesses") or []) if damage else []:
@@ -761,7 +767,7 @@ class Match:
                 self.why.append(f"{r['type']} Resistance −{v}")
                 break
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
-        if out and guard and guard[0] == self.t.turn:
+        if out and guard and guard[0] == self.t.turn and not pierce:
             out = 0 if guard[1] is None else max(0, out - guard[1])
             if guard[1] is None:
                 ops = 0                          # no damage at all: no sum to show
@@ -769,7 +775,7 @@ class Match:
                 less(guard[1])
             self.why.append(f"{self.name(defender)}'s {defender.state.get('guard_by', 'last attack')}: "
                             + ("no damage" if guard[1] is None else f"−{guard[1]}"))
-        if out:
+        if out and not pierce:
             after = self.less_damage(attacker, defender, "after")
             out = max(0, out - after)
             less(after)
@@ -791,7 +797,7 @@ class Match:
     def knocks_out(self, a, d):
         """Whether `a` can Knock Out `d` now, even with every coin tails."""
         n = len(self.energies(a))
-        return any(self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d) >= self.hp(d) - d.marks for atk in self.payable(a))
+        return any(self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d, atk) >= self.hp(d) - d.marks for atk in self.payable(a))
 
     def damage(self, a, d, atk, n, flip):
         """Damage before Weakness and Resistance, with the attacker's Tools."""
@@ -1273,8 +1279,8 @@ class Match:
         with every coin tails) by the Prize cards it takes, and what its effects do for or cost it."""
         t, text, p = self.t, atk.get("effect") or "", a.owner
         n = len(self.energies(a))
-        low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d)
-        avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d)
+        low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d, atk)
+        avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d, atk)
         left = self.hp(d) - d.marks     # damage past what it has left is worth nothing
         worth = min(avg, left) + (100 * prize_value(self.raw(d)) if low >= left else 0)
         if m := BENCH_SEARCH.search(text):
@@ -1361,7 +1367,7 @@ class Match:
                 with t.step(f"(seeing {t.names[o]}'s hand: {', '.join(self.name(x) for x in hand) or 'no cards'})"):     # one line: "uses X (seeing ...) for 60 damage."
                     pass
             coin = []                                   # the coin of "Flip a coin. If tails, this attack does nothing."
-            dmg = self.adjusted(self.damage(a, d, atk, n, lambda: coin.append(t.flip(atk.get("name", ""))) or coin[-1]), a, d)
+            dmg = self.adjusted(self.damage(a, d, atk, n, lambda: coin.append(t.flip(atk.get("name", ""))) or coin[-1]), a, d, atk)
             self.revealed = None                        # the picks count for this attack only
             why = f" ({', '.join(self.why)})" if dmg is not None and self.why else ""
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
@@ -1391,7 +1397,7 @@ class Match:
         t, o = self.t, 1 - p
         bench = t.zone(o, "bench")
         def left(x):
-            return self.hp(x) - x.marks - self.adjusted(self.damage(a, x, atk, n, lambda: False), a, x)
+            return self.hp(x) - x.marks - self.adjusted(self.damage(a, x, atk, n, lambda: False), a, x, atk)
         ai = min(bench, key=lambda x: (left(x) > 0, -prize_value(self.raw(x)) if left(x) <= 0 else left(x)))
         x = trainers.pick_in_play(self, p, bench, f"Choose the Pokémon to bring into {t.names[o]}'s Active Spot", "Bring in", ai)
         with t.step(f"(bringing {self.name(x)} into {t.names[o]}'s Active Spot)"):
