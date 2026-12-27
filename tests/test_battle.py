@@ -2460,3 +2460,40 @@ def test_power_shot_discards_from_the_hand_or_does_nothing():
         assert effect_played({"effect": text}), text
         t, mt, a, d = table_with(mon("Att", attacks=[("Go", ["Colorless"], "50", text)]), mon("Big", 500))
         assert mt.does_nothing(a, mt.attacks(a)[0]) == "A has no card in hand to discard"
+
+
+def test_weaponized_swords_counts_the_cards_revealed_from_the_hand():
+    """Weaponized Swords (Doublade me03-057, ptcg#55) and its siblings: 60 for each named card revealed (the AI shows all,
+    a person picks), for each different type (Colorful Whip); the cards stay in the hand; a trait stays unplayed."""
+    from card_deck_tester.battle import Pending
+    text = ("Reveal any number of Honedge, Doublade, and Aegislash from your hand, and this attack does 60 damage for each card you "
+            "revealed in this way.")
+    blade = mon("Doublade", attacks=[("Weaponized Swords", ["Colorless"], "60×", text)])
+    honedge, aegis, other = mon("Honedge"), mon("Aegislash"), mon("Pidgey")
+
+    def table(hand, attacker=blade):
+        t, mt, a, d = table_with(attacker, mon("Big", 500), deck=hand)
+        for x in list(t.zone(0, "deck")):
+            t.move(x, "hand")
+        return t, mt, a, d
+    t, mt, a, d = table([honedge, aegis, other, honedge])
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 180 and len(t.zone(0, "hand")) == 4
+    t, mt, a, d = table([honedge, aegis])
+    h = {mt.name(x): x for x in t.zone(0, "hand")}
+    t.humans, t.choices = {0}, [f"take:{h['Honedge'].uid}", "done"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 60                          # a person showed one
+    t, mt, a, d = table([honedge])
+    t.humans, t.choices = {0}, []
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose the cards to reveal for Weaponized Swords"
+    whip = mon("Att", attacks=[("Colorful Whip", ["Colorless"], "40×", "Reveal any number of Pokémon from your hand, and this attack does 40 "
+                                "damage for each different type of Pokémon you revealed in this way.")])
+    t, mt, a, d = table([SPROUT, mon("Embling"), mon("Ember2")], whip)
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 80                          # Grass and Fire
+    assert not effect_played({"effect": "Reveal any number of Rapid Strike cards from your hand. This attack does 30 damage for each card "
+                                        "you revealed in this way."})

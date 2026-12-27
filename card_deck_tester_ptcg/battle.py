@@ -269,12 +269,19 @@ def known_kind(kind):
     return trainers.kind_test(_Probe(), kind) is not None
 
 
+# "Reveal any number of Honedge, Doublade, and Aegislash from your hand, and this attack does 60 damage for each card you
+# revealed in this way." (Weaponized Swords, Doublade me03-057, ptcg#55) and its siblings (10 attacks: Live Painting,
+# Colorful Whip, Honey Rush): "kind" what may be revealed (see discard_kind), group 2 how much, 3 "more ", "per" what counts
+REVEAL_COUNT = re.compile(r"Reveal any number of (?P<kind>.+?) from your hand(?:, and this attack|\. This attack) does (\d+) (more )?damage for each "
+                          r"(?P<per>card|type of basic Energy|different type of Pokémon) you revealed in this way\.")
+
+
 def hand_card_word(m):
     """'Basic {G} Energy card' for a HAND_COST match's kind ('card' for any)."""
     return (re.sub(r"\s*\bcards?$", "", m.group("kind")) + " card").strip()
 
 
-TRAITS = {"Ancient", "Future", "Team Plasma", "Prism Star"}     # printed on the card, not in TCGdex's data: not counted
+TRAITS = {"Ancient", "Future", "Team Plasma", "Prism Star", "Rapid Strike", "Single Strike", "Fusion Strike"}     # printed on the card, not in TCGdex's data: not counted
 
 
 def discard_kind(kind):
@@ -400,6 +407,7 @@ def effect_played(attack):
     text = attack.get("effect") or ""
     text = PER_DISCARD.sub(lambda m: "" if discard_kind(m.group("kind")) else m.group(), text)
     text = HAND_COST.sub(lambda m: "" if known_kind(m.group("kind")) else m.group(), text)
+    text = REVEAL_COUNT.sub(lambda m: "" if discard_kind(m.group("kind")) not in (None, "type") else m.group(), text)
     for pattern in PLAYED:
         text = pattern.sub("", text)
     return not text.strip()
@@ -763,6 +771,9 @@ class Match:
         if m := PER_DISCARD.search(text):
             per = min(int(m.group(1)) * self.discard_count(d.owner if m.group(4) else a.owner, m), int(m.group("cap") or 10**6))
             base = base + per if m.group(2) else per
+        if m := REVEAL_COUNT.search(text):
+            per = int(m.group(2)) * self.reveal_count(a.owner, m)
+            base = base + per if m.group(3) else per
         if (m := PER_THEIR_RETREAT.search(text)) and d is not None:
             per = int(m.group("n") or m.group("tn")) * self.retreat_cost(d)
             base = max(0, base - per) if m.group("minus") or m.group("how") == "less " else base + per if m.group("how") else per
@@ -809,6 +820,34 @@ class Match:
             return 0
         atk = m.group("atk")
         return sum(1 for x in pile if test(self, x) and (not atk or any(y and y.get("name") == atk for y in self.attacks(x))))
+
+    def revealable(self, p, m):
+        """The cards in `p`'s hand a REVEAL_COUNT match may reveal ([] for a kind not understood)."""
+        test = discard_kind(m.group("kind"))
+        return [x for x in self.t.zone(p, "hand") if test not in (None, "type") and test(self, x)]
+
+    def reveal_count(self, p, m):
+        """What a REVEAL_COUNT match counts: the cards revealed (the person's picks this attack, else all it may reveal),
+        or their different types."""
+        shown = self.revealed if getattr(self, "revealed", None) is not None else self.revealable(p, m)
+        if m.group("per") == "card":
+            return len(shown)
+        if m.group("per") == "type of basic Energy":
+            return len({t for x in shown for t in energy_provides(self.raw(x))})
+        return len({t for x in shown for t in self.raw(x).get("types") or []})
+
+    def reveal_for(self, a, atk):
+        """`a`'s attack's reveal from the hand (REVEAL_COUNT), before its damage: a person picks the cards (or none), the
+        AI shows all it may (showing costs nothing); the cards stay in the hand."""
+        t, p = self.t, a.owner
+        self.revealed = None
+        if not (m := REVEAL_COUNT.search(atk.get("effect") or "")) or not (cards := self.revealable(p, m)):
+            return
+        got = trainers.choose_cards(self, p, cards, len(cards), f"Choose the cards to reveal for {atk.get('name')}", ai=cards, place="your hand")
+        self.revealed = got
+        if got:
+            with t.step(f"{t.names[p]} reveals {', '.join(self.name(x) for x in got)} from their hand.", p):
+                pass
 
     def hand_cost(self, p, m):
         """(how many, the cards in `p`'s hand that may pay) for a HAND_COST match; the cards are None for a kind not understood."""
@@ -1276,6 +1315,7 @@ class Match:
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             spot = t.reveal(a, atk.get("name", ""))
             self.pay_hand_cost(a, atk)                  # first: "Discard a Basic {G} Energy card from your hand. If you can't, ..."
+            self.reveal_for(a, atk)                     # "Reveal any number of ... from your hand": counted by its damage
             if g := GUST_ATTACK.search(atk.get("effect") or ""):
                 if t.zone(o, "bench"):
                     d = self.attack_gust(p, a, atk, n)
@@ -1288,6 +1328,7 @@ class Match:
                     pass
             coin = []                                   # the coin of "Flip a coin. If tails, this attack does nothing."
             dmg = self.adjusted(self.damage(a, d, atk, n, lambda: coin.append(t.flip(atk.get("name", ""))) or coin[-1]), a, d)
+            self.revealed = None                        # the picks count for this attack only
             why = f" ({', '.join(self.why)})" if dmg is not None and self.why else ""
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
             if atk.get("damage"):
