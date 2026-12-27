@@ -2497,3 +2497,22 @@ def test_weaponized_swords_counts_the_cards_revealed_from_the_hand():
     assert d.marks == 80                          # Grass and Fire
     assert not effect_played({"effect": "Reveal any number of Rapid Strike cards from your hand. This attack does 30 damage for each card "
                                         "you revealed in this way."})
+
+
+def test_fury_cutter_does_more_by_how_many_coins_are_heads():
+    """Fury Cutter (Bisharp sv03-149, ptcg#56) and its siblings: 3 coins, more damage for 1, 2 or all heads; the older
+    'N damage plus N more' and plain 'N damage' wordings."""
+    cutter = {"damage": "20+", "effect": "Flip 3 coins. If 1 of them is heads, this attack does 20 more damage. If 2 of them are heads, "
+              "this attack does 60 more damage. If all of them are heads, this attack does 120 more damage."}
+    assert effect_played(cutter)
+    for coins, want in (([False] * 3, 20), ([True, False, False], 40), ([True, True, False], 80), ([True] * 3, 140)):
+        it = iter(coins)
+        assert attack_damage(cutter, 0, lambda: next(it)) == want, coins
+    old = {"damage": "10+", "effect": "Flip 3 coins. If 1 of them is heads, this attack does 10 damage plus 10 more damage. If 2 of them "
+           "are heads, this attack does 10 damage plus 20 more damage. If all of them are heads, this attack does 10 damage plus 60 more damage."}
+    it = iter([True, True, False])
+    assert effect_played(old) and attack_damage(old, 0, lambda: next(it)) == 30
+    rattle = {"damage": "", "effect": "Flip 3 coins. If 1 of them is heads, this attack does 10 damage. If 2 of them are heads, this attack "
+              "does 30 damage. If all of them are heads, this attack does 60 damage."}
+    it = iter([True, True, True])
+    assert effect_played(rattle) and attack_damage(rattle, 0, lambda: next(it)) == 60

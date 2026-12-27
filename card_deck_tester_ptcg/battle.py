@@ -307,11 +307,16 @@ PER_THEIR_RETREAT = re.compile(
     r"Defending Pokémon's Retreat Cost after applying effects to the Retreat Cost\.)?")
 # "If your opponent's Active Pokémon has no Retreat Cost, this attack does 80 more damage." (and "If the Defending Pokémon ...")
 NO_RETREAT_IF = re.compile(r"If (?:your opponent's Active Pokémon|the Defending Pokémon) has no Retreat Cost, this attack does (\d+) more damage\.")
+# Fury Cutter (Bisharp sv03-149, ptcg#56) and its siblings: N coins, and damage by how many come up heads ("If 1 of them
+# is heads, this attack does 20 more damage. If 2 ... If all of them ..."); group 1 the coins, 2 the clauses (TIER each:
+# how many heads, "plus"/"more" add to the printed damage, else the damage is that much)
+TIER = re.compile(r"If (?:(\d+|all|both) of them (?:is|are)|(both) are) heads, this attack does (\d+ damage plus )?(\d+) (more )?damage\.")
+TIERS = re.compile(r"Flip (\d+) coins\.((?: " + TIER.pattern + r")+)")
 PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
-    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [TIERS, LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -327,6 +332,13 @@ def attack_damage(attack, energy_count, flip):
     m = re.match(r"\d+", str(attack.get("damage") or ""))
     text = attack.get("effect") or ""
     base = int(m.group()) if m else int(g.group(1)) if (g := GUST_ATTACK.search(text)) and g.group(1) else 0
+    if m2 := TIERS.search(text):
+        n = int(m2.group(1))
+        heads, out = sum(flip() for _ in range(n)), base
+        for k, k2, plus, amount, more in TIER.findall(m2.group(2)):
+            if (n if (k or k2) in ("all", "both") else int(k)) == heads:
+                out = base + int(amount) if plus or more else int(amount)
+        return out
     if m2 := re.search(r"Flip a coin until you get tails\. This attack does (\d+) (?:(more )?damage for each heads|(?:damage )?times the number of heads)", text):
         heads = 0
         while heads < 20 and flip():
