@@ -276,6 +276,28 @@ REVEAL_COUNT = re.compile(r"Reveal any number of (?P<kind>.+?) from your hand(?:
                           r"(?P<per>card|type of basic Energy|different type of Pokémon) you revealed in this way\.")
 
 
+def counted_names(text):
+    """(where, [names], attack, whole) for each count of named cards that an attack's damage is: REVEAL_COUNT in your
+    hand, PER_DISCARD in your discard pile, by card name or (`attack`, names []) Pokémon with that attack (Mad Party);
+    `whole`: the damage is all count (none without them). For the deck checks."""
+    out = []
+    for pat, where, more in ((REVEAL_COUNT, "hand", 3), (PER_DISCARD, "discard pile", 2)):
+        for m in pat.finditer(text):
+            kind, whole = m.group("kind"), not m.group(more)
+            if pat is PER_DISCARD and m.group(4):
+                continue                       # the opponent's pile
+            if pat is PER_DISCARD and m.group("atk") and kind == "Pokémon":
+                out.append((where, [], m.group("atk"), whole))
+                continue
+            if known_kind(kind) or discard_kind(kind) in (None, "type"):
+                continue                       # a kind of card, not names
+            names = [n for n in re.split(r",? and |, ", re.sub(r" cards?$", "", kind)) if n]
+            if any("Pokémon" in n or n.startswith("each ") for n in names):
+                continue                       # "Basic Pokémon and each Evolution card": kinds too
+            out.append((where, names, None, whole))
+    return out
+
+
 def hand_card_word(m):
     """'Basic {G} Energy card' for a HAND_COST match's kind ('card' for any)."""
     return (re.sub(r"\s*\bcards?$", "", m.group("kind")) + " card").strip()

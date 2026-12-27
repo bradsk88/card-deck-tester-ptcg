@@ -173,6 +173,7 @@ def to_card(raw):
         damage = [int(m.group()) for a in raw.get("attacks") or [] if (m := re.match(r"\d+", str(a.get("damage") or "")))]
         if damage:
             attrs["max_damage"] = max(damage)
+        attrs["attacks"] = [a["name"] for a in raw.get("attacks") or [] if a and a.get("name")]   # for "has the X attack"
         if group_of(name):
             tags.add(group_tag(group_of(name)))
     elif category == "Trainer":
@@ -243,6 +244,22 @@ def to_rules(raw, prior_stage=None):
         if m and int(m.group(1)) > 1:
             rules.wants.append(Want(members, f"{{card}} needs {m.group(1)}+ {g} Pokémon in play; the deck has only "
                                              f"{{have}} {g} Pokémon cards.", min=int(m.group(1))))
+
+    # --- Cards an attack counts by name (Weaponized Swords: Honedge, Doublade and Aegislash in your hand) -------
+    # The deck needs one more than the card's own line uses of them; with none, an attack that is all count does nothing
+    if raw.get("category") == "Pokemon":
+        from .battle import counted_names     # battle imports this module
+        line = {name, prev, prior_stage} - {None}
+        for a in raw.get("attacks") or []:
+            for where, names, attack, whole in counted_names(a.get("effect") or ""):
+                if attack:      # Mad Party: Pokémon with that attack, this card the first of them
+                    k, listed, sel = 1, f"Pokémon with {attack}", Selector.of(tags=["pokemon"], attacks=attack)
+                else:
+                    k, sel = len(line & set(names)), Selector.of(names=names)
+                    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+                took = f", and getting {name} into play takes {k} of them" if k else ""
+                rules.wants.append(Want(sel, f"{{card}}'s {a.get('name')} counts {listed} in your {where}: the deck has "
+                                        f"{{have}}{took}{', so it does no damage' if whole else ''}.", min=k + 1, level="warning" if whole else None))
 
     # --- Energy ----------------------------------------------------------------------
     if raw.get("category") == "Pokemon":

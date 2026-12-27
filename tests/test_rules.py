@@ -208,7 +208,7 @@ def test_to_card():
                  "image": "https://img/x", "localId": "1", "set": {"id": "sv1", "name": "Set One"}})
     assert c.section == "pokemon"
     assert c.tags == {"pokemon", "basic", "group:team-rocket"}
-    assert c.attrs == {"types": {"D"}, "type_names": ["Darkness"], "stage": "Basic", "hp": 70}
+    assert c.attrs == {"types": {"D"}, "type_names": ["Darkness"], "stage": "Basic", "hp": 70, "attacks": ["Hit"]}
     assert c.image == "https://img/x/low.webp" and c.image_large == "https://img/x/high.webp"
     assert c.subtitle == "Set One · 1"
     assert to_card({"id": "x", "name": "Brief row"}).section == "other"
@@ -273,3 +273,39 @@ def test_to_card_gives_the_collection_hp_max_damage_stage_and_type_names():
     assert fire["type_names"] == ["Fire"] and "hp" not in fire
     assert [s.label for s in PokemonTCG.sorts] == ["HP", "Max damage"]
     assert [(g.label, g.attr) for g in PokemonTCG.groups] == [("Type", "type_names"), ("Stage", "stage")]
+
+
+def test_an_attack_that_counts_named_cards_wants_more_than_its_own_line():
+    """Doublade's Weaponized Swords counts Honedge, Doublade and Aegislash in the hand: 1 Honedge and 1 Doublade are its
+    own line, so it does no damage (a warning) and owned copies are suggested; a count that only adds to printed damage
+    is an opportunity, flagged nowhere."""
+    swords = ("Reveal any number of Honedge, Doublade, and Aegislash from your hand, and this attack does 60 damage for each card you "
+              "revealed in this way.")
+    honedge = pokemon("me03-056", "Honedge")
+    doublade = pokemon("me03-057", "Doublade", "Stage1", "Honedge", text=swords)
+    doublade["attacks"][0]["name"] = "Weaponized Swords"
+    other = pokemon("sv-9", "Honedge")
+    r = run(padded([(honedge, 1), (doublade, 1)]), owned=[other])
+    assert ("Doublade's Weaponized Swords counts Honedge, Doublade and Aegislash in your hand: the deck has 2, and getting Doublade "
+            "into play takes 2 of them, so it does no damage." in msgs(r, "warning", "want"))
+    assert any(s["card_id"] == "sv-9" and s["reason"] == "Helps Doublade" for s in r["suggestions"])   # another owned Honedge
+    r = run(padded([(honedge, 2), (doublade, 1)]))
+    assert not msgs(r, rule="want")                                           # one to reveal
+    more = pokemon("x-1", "Leonard", text="This attack does 20 more damage for each Leon card in your discard pile.")
+    assert not msgs(run(padded([(more, 1)])), rule="want")                    # it still does its printed damage
+
+
+def test_an_attack_that_counts_pokemon_with_its_attack_in_the_discard_pile_wants_another():
+    """Mad Party counts Pokémon with Mad Party in the discard pile; the one in play is the first of them. A count of
+    'each Basic Pokémon and each Evolution card' is of kinds, not names: no want."""
+    party = pokemon("sv-mp", "Dedenne", text="This attack does 20 damage for each Pokémon in your discard pile that has the Mad Party attack.")
+    party["attacks"][0]["name"] = "Mad Party"
+    other = pokemon("sv-mp2", "Pikachu", text="Nothing.")
+    other["attacks"][0]["name"] = "Mad Party"
+    r = run(padded([(party, 1)]), owned=[other])
+    assert ("Dedenne's Mad Party counts Pokémon with Mad Party in your discard pile: the deck has 1, and getting Dedenne into play "
+            "takes 1 of them, so it does no damage." in msgs(r, "warning", "want"))
+    assert any(s["card_id"] == "sv-mp2" for s in r["suggestions"])
+    assert not msgs(run(padded([(party, 2)])), rule="want")
+    unown = pokemon("x-2", "Unown", text="This attack does 10 more damage for each Basic Pokémon and each Evolution card in your discard pile.")
+    assert not to_rules(unown).wants
