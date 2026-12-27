@@ -315,7 +315,7 @@ def do_mover(mt, p, m, card):
         dst = t.pieces[int(c.split(":")[1])]
     with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
         t.mark(src, src.marks - 10 * k)
-        t.mark(dst, dst.marks + 10 * k)
+        t.mark(dst, dst.marks + 10 * k, source=src)
     if dst.marks >= mt.hp(dst):
         mt.knock_out(p, dst)
 

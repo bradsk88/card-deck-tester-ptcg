@@ -1097,7 +1097,7 @@ class Match:
             with t.step(f"{self.name(x)}'s {ab.get('name')}: {self.plural(per, 'damage counter')} on "
                         f"{', '.join(self.name(y) for y in picks)}.", p):
                 for y in picks:
-                    t.mark(y, y.marks + 10 * per)
+                    t.mark(y, y.marks + 10 * per, source=x)    # flies from the Pokémon whose Ability it is
             for y in picks:
                 if y.zone in ("active", "bench") and y.marks >= self.hp(y) and self.knock_out(p, y):
                     return True

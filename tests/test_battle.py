@@ -1410,6 +1410,9 @@ def test_flying_entry_puts_a_counter_on_2_benched_pokemon_as_it_is_benched():
     t.choices = [f"counter:{xs[1].uid}", "skip"]
     mt.bench_basics(0, list(t.zone(0, "hand")))
     assert [x.marks for x in xs] == [0, 10, 0]                 # a person may stop after one
+    hawlucha, = t.zone(0, "bench")
+    put = [o for st in t.steps for o in st["ops"] if o["op"] == "marks" and o["uid"] == xs[1].uid]
+    assert put and put[-1].get("from") == hawlucha.uid       # shown flying from Hawlucha to the counter
     t, mt, xs = entry_table(FLYING_ENTRY, [(100, 0), (60, 0)], humans=[0])
     t.choices = ["skip"]
     mt.bench_basics(0, list(t.zone(0, "hand")))
