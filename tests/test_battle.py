@@ -2516,3 +2516,19 @@ def test_fury_cutter_does_more_by_how_many_coins_are_heads():
               "does 30 damage. If all of them are heads, this attack does 60 damage."}
     it = iter([True, True, True])
     assert effect_played(rattle) and attack_damage(rattle, 0, lambda: next(it)) == 60
+
+
+def test_bravery_charm_adds_hp_only_while_the_pokemon_is_basic():
+    """Bravery Charm (+50 HP to the Basic Pokémon it is attached to) stops counting once that Pokémon evolves; a Tool
+    that adds HP to any Pokémon (Hero's Cape) isn't played yet, and says so."""
+    from card_deck_tester_ptcg.battle import battle_gaps
+    charm = trainer("Bravery Charm", "Tool", "The Basic Pokémon this card is attached to gets +50 HP.")
+    stage1 = mon("Bewear", 120, "Stage1", "Stufful")
+    t, mt, a, d = table_with(mon("Stufful", 80), mon("Big", 300), mine=[charm], deck=[stage1])
+    assert mt.hp(a) == 130
+    evo, = t.zone(0, "deck")
+    t.stack(evo, a)
+    assert mt.name(evo) == "Bewear" and [mt.name(x) for x in evo.attached] == ["Bravery Charm"]
+    assert mt.hp(evo) == 120                              # the Charm stays attached, adding nothing
+    cape = trainer("Hero's Cape", "Tool", "The Pokémon this card is attached to gets +100 HP.")
+    assert [g["text"] for g in battle_gaps(cape)] == ["Not played in test battles"]
