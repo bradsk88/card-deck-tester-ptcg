@@ -153,6 +153,22 @@ def image(raw, quality):
     return f"{raw['image']}/{quality}.webp" if raw.get("image") else None
 
 
+def rarity_rank(rarity):
+    """How rare a TCGdex rarity is, 1 (Common) to 6 (Special illustration, Secret, Hyper); None for none or unknown.
+    Pocket's diamonds and shinies rank with the printed rarities they stand for."""
+    r = (rarity or "").lower()
+    if not r or r == "none":
+        return None
+    for rank, words in ((6, ("special illustration", "secret", "hyper", "crown", "four diamond")),
+                        (5, ("illustration", "shiny", "three diamond", "star")),
+                        (4, ("double", "ultra", "radiant", "ace spec", "holo rare v", "amazing", "two diamond")),
+                        (3, ("rare", "promo", "one diamond")),
+                        (2, ("uncommon",)), (1, ("common",))):
+        if any(w in r for w in words):
+            return rank
+    return None
+
+
 def to_card(raw):
     category = raw.get("category")
     name = raw.get("name", "")
@@ -189,6 +205,8 @@ def to_card(raw):
             attrs["type_names"] = sorted(SYMBOL_TYPE[t] for t in attrs["types"] if t in SYMBOL_TYPE)
     if "ACE SPEC" in (raw.get("rarity") or ""):
         tags.add("ace-spec")
+    if rarity_rank(raw.get("rarity")):
+        attrs["rarity_rank"] = rarity_rank(raw["rarity"])   # the deck's box art shows its rarest card
 
     details = []
     if category == "Pokemon":

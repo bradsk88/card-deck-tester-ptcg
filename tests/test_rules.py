@@ -309,3 +309,12 @@ def test_an_attack_that_counts_pokemon_with_its_attack_in_the_discard_pile_wants
     assert not msgs(run(padded([(party, 2)])), rule="want")
     unown = pokemon("x-2", "Unown", text="This attack does 10 more damage for each Basic Pokémon and each Evolution card in your discard pile.")
     assert not to_rules(unown).wants
+
+
+def test_rarity_rank_orders_tcgdex_rarities():
+    from card_deck_tester_ptcg.rules import rarity_rank
+    ranks = [rarity_rank(r) for r in ("Common", "Uncommon", "Rare", "Holo Rare", "Double rare", "Ultra Rare", "Illustration rare",
+                                      "Shiny rare", "Special illustration rare", "Hyper rare", "Mega Hyper Rare", "One Diamond", "Four Diamond")]
+    assert ranks == [1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 6, 3, 6]
+    assert rarity_rank("None") is None and rarity_rank(None) is None
+    assert to_card({**pokemon("p-1", "Abra"), "rarity": "Double rare"}).attrs["rarity_rank"] == 4
