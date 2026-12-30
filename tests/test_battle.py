@@ -1850,6 +1850,24 @@ def test_salvatore_evolves_from_the_deck_even_a_pokemon_put_down_this_turn():
     assert len(trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"]))) == 2
 
 
+def test_expert_nurturer_evolves_a_pokemon_from_the_deck():
+    """Expert Nurturer (Indeedee sv01-153, ptcg#64) and Ascension (Dwebble sv10-011): a card from the deck that evolves from 1 of
+    your Pokémon (Ascension: from the attacker) goes onto it; an attack evolves even a Pokémon put down this turn."""
+    nurturer = "Search your deck for a card that evolves from 1 of your Pokémon and put it onto that Pokémon to evolve it. Then, shuffle your deck."
+    ascension = "Search your deck for a card that evolves from this Pokémon and put it onto this Pokémon to evolve it. Then, shuffle your deck."
+    for text, deck, top in ((nurturer, [mon("Big Indeedee", stage="Stage1", evolve_from="Indeedee"), FIRE], "Big Indeedee"),
+                            (ascension, [mon("Big Indeedee", stage="Stage1", evolve_from="Indeedee"), FIRE], "Big Indeedee"),
+                            (ascension, [mon("Crustle", stage="Stage1", evolve_from="Dwebble"), FIRE], "Indeedee")):
+        indeedee = mon("Indeedee", attacks=[("Expert Nurturer", ["Colorless"], "", text)])
+        t, mt, a, d = table_with(indeedee, mon("Big", 300), deck=deck)
+        a.state["in"] = t.turn
+        assert effect_played(mt.attacks(a)[0]), text
+        mt.strike(0, mt.attacks(a)[0])
+        assert mt.name(t.zone(0, "active")[0]) == top, (text, top)
+    assert effect_played({"effect": "Search your deck for a card that evolves from this Pokémon and put it onto this Pokémon. (This counts as "
+                                    "evolving this Pokémon.) Shuffle your deck afterward."})
+
+
 def test_invite_and_strike_brings_one_in_then_hits_it():
     """ptcg#24: Invite and Strike (Mawile sv05-112) and its siblings: 1 of their Benched Pokémon comes into the Active Spot
     (you pick; the AI one it Knocks Out), then the attack's damage goes to it; with no Bench there's no new Active to hit."""

@@ -119,6 +119,12 @@ SWITCH_OUT = re.compile(r"(?:(?<=with 1 of your Benched Pokémon\. )If you do, |
 # Exciting Dance (Quaquaval ex sv02-052, ptcg#67) and its siblings (Bounce, ~130 attacks): the attacker switches with 1 of your
 # Benched Pokémon, your pick; "You may" a person may decline; a SWITCH_OUT that follows with "If you do," needs the switch
 SELF_SWITCH = re.compile(r"(?:(?P<may>You may s)|S)witch (?:this Pokémon|[A-Z][\w'’ -]*?) with 1 of your Benched Pokémon\.")
+# Expert Nurturer (Indeedee sv01-153, ptcg#64) and Ascension (Dwebble sv10-011, "from this Pokémon": the attacker only): a card
+# from the deck evolves 1 of your Pokémon, as trainers.EVOLVE_SEARCH does; group 1 "no Abilities" and "rule" (no evolving a Pokémon
+# put down this turn) never take part, as an attack prints neither
+EVOLVE_ATTACK = re.compile(r"(?P<no_abilities>(?!))?Search your deck for a card that evolves from (?:1 of your Pokémon|(?P<self>this Pokémon)) and "
+                           r"put it onto (?:that|this) Pokémon(?: to evolve it\.|\. \(This counts as evolving this Pokémon\.\)) "
+                           r"(?:Then, shuffle your deck|Shuffle your deck afterward)\.(?P<rule>(?!))?")
 # Destructive Flame (Heatmor me06-024, ptcg#59) and its siblings (~300 attacks: Hyper Beam, Pouty Slap, Mach Cut): an Energy
 # off the opponent's Active Pokémon, the attacker's side picking; group 1 the coin, "random" picked at random, "special" only Special
 DISCARD_THEIRS = re.compile(FLIP_IF + r"[Dd]iscard (?:an|(?P<random>a random)|(?P<special>a Special)) Energy(?: card)? (?:from|attached to) "
@@ -377,7 +383,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, SWITCH_OUT, SELF_SWITCH, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -1559,6 +1565,8 @@ class Match:
             self.opponent_discards_from_hand(d.owner, m)
         if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
+        if m := EVOLVE_ATTACK.search(text):
+            trainers.do_evolve_search(self, a.owner, m, None, only=a if m.group("self") else None)
         s = SELF_SWITCH.search(text)
         switched = bool(s) and a.zone == "active" and self.switch_self(a, atk, s)
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \

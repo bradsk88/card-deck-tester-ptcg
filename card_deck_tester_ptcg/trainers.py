@@ -406,11 +406,12 @@ EVOLVE_SEARCH = (r"Search your deck for a card that (has no Abilities and )?evol
                  r"down when you were setting up to play) or on a Pokémon that was put into play this turn\.")
 
 
-def evolve_pairs(mt, p, m):
-    """(card in the deck, the Pokémon in play it evolves) pairs this search may make."""
+def evolve_pairs(mt, p, m, only=None):
+    """(card in the deck, the Pokémon in play it evolves) pairs this search may make; `only`: that Pokémon alone."""
     t = mt.t
     rule = m.group("rule") is not None
-    mine = [pk for pk in t.zone(p, "active") + t.zone(p, "bench") if not rule or (t.turn > 2 and pk.state.get("in", 0) < t.turn)]
+    mine = [pk for pk in t.zone(p, "active") + t.zone(p, "bench") if (only is None or pk is only)
+            and (not rule or (t.turn > 2 and pk.state.get("in", 0) < t.turn))]
     return [(x, pk) for x in t.zone(p, "deck") if mt.is_pokemon(x) and not (m.group(1) and mt.raw(x).get("abilities"))
             for pk in mine if mt.raw(x).get("evolveFrom") == mt.name(pk)]
 
@@ -425,9 +426,9 @@ def evolve_search_worth(mt, p, m, card):
     return 0.0 if p in mt.t.humans and mt.t.zone(p, "deck") else None   # a person may search a deck that holds none
 
 
-def do_evolve_search(mt, p, m, card):
+def do_evolve_search(mt, p, m, card, only=None):
     t = mt.t
-    pairs = evolve_pairs(mt, p, m)
+    pairs = evolve_pairs(mt, p, m, only)
     best = max(pairs, key=lambda xy: (xy[1].zone == "active", mt.hp(xy[0])), default=None)
     got = choose_cards(mt, p, [x for x, _ in pairs], 1, "Choose a card from your deck to evolve 1 of your Pokémon",
                        ai=[best[0]] if best else [], among=t.zone(p, "deck"), kind=evolve_kind(m))
