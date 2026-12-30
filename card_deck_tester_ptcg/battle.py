@@ -116,6 +116,9 @@ SWITCH_OUT = re.compile(FLIP_IF + rf"(?:[Ss]witch out your opponent's Active Pok
 # off the opponent's Active Pokémon, the attacker's side picking; group 1 the coin, "random" picked at random, "special" only Special
 DISCARD_THEIRS = re.compile(FLIP_IF + r"[Dd]iscard (?:an|(?P<random>a random)|(?P<special>a Special)) Energy(?: card)? (?:from|attached to) "
                             r"(?:your opponent['’]s Active Pokémon|the Defending Pokémon)\.")
+# "Your opponent discards 2 cards from their hand." (Menacing Fangs; Hacking, Team Rocket's Porygon sv10-153, ptcg#60, after its
+# HAND_COST: "If you do, ..."): their pick; "if_you_do" only once the attacker discarded, group 2 how many
+THEY_DISCARD = re.compile(rf"(?:^\s*|(?<=\. ))(?:(?P<if_you_do>If you do, y)|Y)our opponent discards (a|\d+) cards? from {THEIR} hand\.")
 # random cards discarded until the opponent has N in hand: group 1 the N
 HAND_DOWN_TO = re.compile(rf"(?:^|(?<=\. ))(?:Discard random cards from your opponent's hand until they have (\d+) cards in their hand|If your "
                           rf"opponent has \d+ or more cards in {THEIR} hand, discard a number of cards without looking until your "
@@ -366,7 +369,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, SWITCH_OUT, DISCARD_THEIRS, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -934,6 +937,8 @@ class Match:
         with t.step(f"{t.names[p]} discards {', '.join(self.name(x) for x in got)} from their hand.", p):
             for x in got:
                 t.move(x, "discard")
+        if got:
+            a.state["hand_paid"] = t.turn                # for "If you do, your opponent discards ..." (THEY_DISCARD)
         if got and (k := m.group("draw")):
             k = trainers.count(k) if k == "a" else int(k)
             with t.step(f"{t.names[p]} draws {self.plural(k, 'card')}.", p):
@@ -1332,6 +1337,8 @@ class Match:
             worth += 10 * (0.5 if m.group(1) else 1)
         if (m := DISCARD_THEIRS.search(text)) and self.their_energy_pool(d, m):
             worth += 15 * (0.5 if m.group(1) else 1)
+        if (m := THEY_DISCARD.search(text)) and hand:
+            worth += 10 * min(hand, 1 if m.group(2) == "a" else int(m.group(2)))
         if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
             worth += 12 * (hand - int(m.group(1) or m.group(2)))
         if m := HEAL_SELF.search(text):
@@ -1526,6 +1533,11 @@ class Match:
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
+        if (m := THEY_DISCARD.search(text)) and (hand := t.zone(d.owner, "hand")) and (not m.group("if_you_do") or a.state.get("hand_paid") == t.turn):
+            n = min(trainers.count(m.group(2)) if m.group(2) == "a" else int(m.group(2)), len(hand))
+            got = trainers.choose_cards(self, d.owner, hand, n, f"Choose {'a card' if n == 1 else f'{n} cards'} to discard from your hand",
+                                        ai=sorted(hand, key=lambda x: trainers.need(self, d.owner, x))[:n], exact=True)
+            self.take_from_hand(d.owner, got, "discard")
         if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench"):

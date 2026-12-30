@@ -2628,3 +2628,36 @@ def test_destructive_flame_discards_an_energy_from_the_defending_pokemon():
     t, mt, a, d = their_energy_table("Discard a Special Energy from your opponent's Active Pokémon.", [energy("Water")])
     mt.effects(a, d, mt.attacks(a)[0])
     assert len(d.attached) == 1                                  # a basic Energy: not Special
+
+
+def hand_discard_table(text, mine, theirs):
+    """Sneasel (attack `text`) with `mine` cards in hand against Big with `theirs` in hand and a Benched Sprig."""
+    att = mon("Sneasel", attacks=[("Hacking", ["Colorless"], "", text)])
+    big = mon("Big", 300)
+    raws = {r["id"]: r for r in (att, FIRE, big, SPROUT)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(att)] + [card(FIRE)] * mine, [card(big), card(SPROUT)] + [card(FIRE)] * theirs], ["A", "B"], 1)
+    a, *hand = t.zone(0, "deck")
+    d, s1, *their_hand = t.zone(1, "deck")
+    t.move(a, "active"); t.move(d, "active"); t.move(s1, "bench")
+    for x in hand + their_hand:
+        t.move(x, "hand")
+    t.turn = 3
+    return t, Match(t, raws), a, d
+
+
+def test_hacking_has_the_opponent_discard_only_once_you_did():
+    """Hacking (Team Rocket's Porygon sv10-153, ptcg#60): you discard a card, then the opponent discards one of their pick
+    (the AI the one it needs least); with no card in your hand, they keep theirs."""
+    from card_deck_tester.battle import Pending
+    hacking = "Discard a card from your hand. If you do, your opponent discards a card from their hand."
+    for mine, theirs_left in ((1, 1), (0, 2)):
+        t, mt, a, d = hand_discard_table(hacking, mine, 2)
+        assert effect_played(mt.attacks(a)[0])
+        mt.strike(0, mt.attacks(a)[0])
+        assert (len(t.zone(0, "hand")), len(t.zone(1, "hand"))) == (0, theirs_left), mine
+    t, mt, a, d = hand_discard_table("Your opponent discards 2 cards from their hand.", 0, 3)
+    t.humans, t.choices = {1}, []
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"].startswith("Choose 2 cards to discard from your hand")
