@@ -2760,3 +2760,26 @@ def test_clairvoyant_sense_attaches_only_to_a_benched_pokemon():
     t.move(benched, "bench")
     trainers.play(mt, 0, t.zone(0, "hand")[0])
     assert [mt.name(e) for e in benched.attached] == ["Psychic Energy"] and not t.zone(0, "active")[0].attached
+
+
+def test_basic_owner_kinds_still_read_before_owner_kinds():
+    """"Basic Lillie's Pokémon" is Lillie's Basic Pokémon, not Pokémon named "Basic Lillie's ..." (the "X's Pokémon" kind of
+    ptcg#57 came first and broke it); "Team Rocket's Pokémon" takes every stage."""
+    t, mt, a, d = table_with(mon("Lillie's Clefairy"), mon("Big", 300), deck=[mon("Lillie's Clefable", 90, "Stage1", "Lillie's Clefairy")])
+    clefable, = t.zone(0, "deck")
+    assert trainers.kind_test(mt, "Basic Lillie's Pokémon")(a) and not trainers.kind_test(mt, "Basic Lillie's Pokémon")(clefable)
+    assert trainers.kind_test(mt, "Lillie's Pokémon")(clefable)
+
+
+def test_buddy_boost_puts_each_energy_where_it_pays_an_attack():
+    """Buddy Boost's AI: the Fire onto Magmortar (Fire attack), the Lightning onto Electivire (Lightning attack)."""
+    bb = {**ab_mon("Magmortar", "Buddy Boost", "Once during your turn, you may use this Ability. Attach a Basic Fire Energy card, a Basic "
+                   "Lightning Energy card, or 1 of each from your hand to your Electivire and Magmortar in any way you like."),
+          "attacks": [{"name": "Heat Crash", "cost": ["Fire", "Fire"], "damage": "120"}]}
+    elec = {**mon("Electivire", types=("Lightning",)), "attacks": [{"name": "Zap", "cost": ["Lightning", "Lightning"], "damage": "90"}]}
+    t, mt, a, d = table_with(bb, mon("Big", 300), deck=[elec, energy("Lightning"), FIRE])
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "bench" if mt.is_pokemon(x) else "hand")
+    trainers.use_ability(mt, 0, a, 0)
+    on = {mt.name(x): [mt.name(e) for e in x.attached] for x in t.zone(0, "active") + t.zone(0, "bench")}
+    assert on == {"Magmortar": ["Fire Energy"], "Electivire": ["Lightning Energy"]}

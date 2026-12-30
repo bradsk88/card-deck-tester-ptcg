@@ -110,10 +110,10 @@ def kind_test(mt, kind):
         return lambda x: (mt.is_basic(x) if m.group(1) else mt.is_pokemon(x)) and has_paradox_trait(mt.raw(x), m.group(2))
     if m := re.fullmatch(r"Stage ([12]) Pokémon", kind):
         return lambda x: mt.is_pokemon(x) and mt.raw(x).get("stage") == f"Stage{m.group(1)}"
-    if m := re.fullmatch(r"([A-Z][\w.]*(?: [A-Z][\w.]*)*'s) Pokémon", kind):    # "Team Rocket's Pokémon" (Rocket Rush)
-        return lambda x: mt.is_pokemon(x) and mt.name(x).startswith(m.group(1) + " ")
     if m := re.fullmatch(r"Basic (.+'s) Pokémon", kind):
         return lambda x: mt.is_basic(x) and mt.name(x).startswith(m.group(1) + " ")
+    if m := re.fullmatch(r"([A-Z][\w.]*(?: [A-Z][\w.]*)*'s) Pokémon", kind):    # "Team Rocket's Pokémon" (Rocket Rush); after "Basic X's"
+        return lambda x: mt.is_pokemon(x) and mt.name(x).startswith(m.group(1) + " ")
     if kind == "Basic Energy":
         return lambda x: is_basic_energy(mt.raw(x))
     if m := re.fullmatch(rf"Basic \{{([{SYMBOLS}])\}} Energy", kind):
@@ -540,14 +540,18 @@ def hand_attach_to_worth(mt, p, m, card):
     return min(len(cards), hand_attach_to_count(m)) * 1.0 if cards else (0.0 if p in mt.t.humans else None)
 
 
-def attach_target(mt, p, targets, prompt):
-    """The Pokémon of `targets` `p` attaches an Energy to: a person picks, the AI the one nearest paying for its strongest attack."""
+def attach_target(mt, p, energy, targets, prompt):
+    """The Pokémon of `targets` `p` attaches `energy` to: a person picks, the AI the one it brings nearest paying for its
+    strongest attack (Fire onto Magmortar, not onto an Electivire waiting on Lightning)."""
     t = mt.t
     if p in t.humans and len(targets) > 1:
         c = t.choose(p, prompt, [{"id": f"onto:{x.uid}", "label": f"Attach to {mt.name(x)}", "short": "Attach here", "uids": [x.uid]}
                                  for x in targets])
         return t.pieces[int(c.split(":")[1])]
-    return min(targets, key=lambda x: mt.best_attack_need(x)[0] or 99)
+    def need_after(x):
+        before, after = mt.best_attack_need(x)[0], mt.best_attack_need(x, [energy_provides(mt.raw(energy))])[0]
+        return (after - before, after)
+    return min(targets, key=need_after)
 
 
 def choose_hand_energy(mt, p, m, cards):
@@ -570,8 +574,8 @@ def do_hand_attach_to(mt, p, m, card):
     got = choose_hand_energy(mt, p, m, cards)
     if not got or not targets:
         return
-    same = m.group("one") and attach_target(mt, p, targets, f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to")
-    onto = [(e, same or attach_target(mt, p, targets, f"Choose the Pokémon to attach {mt.name(e)} to")) for e in got]
+    same = m.group("one") and attach_target(mt, p, got[0], targets, f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to")
+    onto = [(e, same or attach_target(mt, p, e, targets, f"Choose the Pokémon to attach {mt.name(e)} to")) for e in got]
     with t.step(f"{t.names[p]} attaches {', '.join(f'{mt.name(e)} to {mt.name(pk)}' for e, pk in onto)} from their hand.", p):
         for e, pk in onto:
             t.attach(e, pk)
