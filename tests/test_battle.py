@@ -2173,6 +2173,49 @@ def test_older_switch_and_gust_wordings_are_played():
         assert trainers.plan(trainer(f"Switch {i}", "Item", text)), text     # its own id: plans cache by id
 
 
+ESCAPE_ROPE = ("Each player switches their Active Pokémon with 1 of their Benched Pokémon. Your opponent switches first. (If a player does "
+               "not have a Benched Pokémon, they don't switch Pokémon.)")
+
+
+def escape_rope_table(my_bench=True):
+    """Seat 0 holds Escape Rope, with Front Active and (`my_bench`) Back on the Bench; seat 1 has Their Front and Their Back."""
+    rope, mine, theirs = trainer("Escape Rope", "Item", ESCAPE_ROPE), [mon("Front", 100), mon("Back", 100)], [mon("Their Front", 100), mon("Their Back", 100)]
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[*map(card, mine[:1 + my_bench]), card(rope)], list(map(card, theirs))], ["A", "B"], 1)
+    for q in (0, 1):
+        t.move(t.zone(q, "deck")[0], "active")
+        if q or my_bench:
+            t.move(t.zone(q, "deck")[0], "bench")
+    t.move(t.zone(0, "deck")[0], "hand")
+    t.turn = 3
+    return t, Match(t, {r["id"]: r for r in (rope, *mine, *theirs)})
+
+
+def test_escape_rope_switches_both_active_pokemon_the_opponent_first():
+    """Escape Rope (swsh5-125, ptcg#66), its older wordings and Warp Point: each player switches in a Benched Pokémon, the opponent first;
+    a player with no Bench doesn't switch."""
+    for i, text in enumerate((ESCAPE_ROPE,
+                              "Each player switches their Active Pokémon with 1 of their Benched Pokémon. Your opponent switches first. (If a player "
+                              "does not have a Benched Pokémon, that player doesn’t switch Pokémon.)",
+                              "Each player switches his or her Active Pokémon with 1 of his or her Benched Pokémon. (Your opponent switches first. "
+                              "If a player does not have a Benched Pokémon, he or she doesn't switch Pokémon.)",
+                              "Your opponent switches 1 of his or her Defending Pokémon with 1 of his or her Benched Pokémon, if any. You switch 1 of "
+                              "your Active Pokémon with 1 of your Benched Pokémon, if any.",     # Warp Point
+                              "Your opponent switches the Defending Pokémon with 1 of his or her Benched Pokémon, if any; then you switch your Active "
+                              "Pokémon with 1 of your Benched Pokémon, if any.",
+                              "If your opponent has any Benched Pokémon, he or she chooses 1 of them and switches it with his or her Active Pokémon, "
+                              "then, if you have any Benched Pokémon, you switch 1 of them with your Active Pokémon.")):
+        assert trainers.plan(trainer(f"Escape Rope {i}", "Item", text)), text     # its own id: plans cache by id
+    t, mt = escape_rope_table()
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert [mt.name(x) for x in t.zone(0, "active")] == ["Back"] and [mt.name(x) for x in t.zone(1, "active")] == ["Their Back"]
+    logs = [s["log"] for s in t.steps]
+    assert logs.index("B switches Their Front out for Their Back.") < logs.index("A switches Front with Back.")
+    t, mt = escape_rope_table(my_bench=False)
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert [mt.name(x) for x in t.zone(0, "active")] == ["Front"] and [mt.name(x) for x in t.zone(1, "active")] == ["Their Back"]
+
+
 def test_lass_shows_both_hands_and_shuffles_every_trainer_back():
     """Lass (base1-75, dev's 2026-12-23 20:54 shot: "Why can't I do anything with this?")."""
     lass = trainer("Lass", "Trainer", "You and your opponent show each other your hands, then shuffle all the Trainer cards from your hands "

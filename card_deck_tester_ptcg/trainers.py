@@ -785,6 +785,17 @@ def do_switch_out(mt, p, m, card):
         t.swap(t.zone(o, "active")[0], b)
 
 
+def escape_rope_can(mt, p, m, card):
+    return any(mt.t.zone(q, "active") and mt.t.zone(q, "bench") for q in (p, 1 - p))
+
+
+def do_escape_rope(mt, p, m, card):
+    """Each player switches in 1 of their Benched Pokémon, the opponent first; a player with no Bench doesn't switch."""
+    do_switch_out(mt, p, m, card)
+    if switch_can(mt, p, m, card):
+        do_switch(mt, p, m, card)
+
+
 def rod_cards(mt, p):
     return [x for x in mt.t.zone(p, "discard") if mt.is_pokemon(x) or is_basic_energy(mt.raw(x))]
 
@@ -1110,6 +1121,13 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      lambda mt, p, m, c: (w := gust_worth(mt, p, m, c)) and w / 2, do_flip_gust, True),     # Pokémon Reversal, Pokémon Catcher
     (r"Switch out your opponent's Active Pokémon to the Bench\. \(Your opponent chooses the new Active Pokémon\.\)"     # Ryme, Sabrina
      r"|Your opponent switches (?:their|his or her) Active Pokémon with 1 of (?:their|his or her) Benched Pokémon\.", ZERO, do_switch_out, False),  # Repel, Pokémon Circulator
+    (r"Each player switches (?:their|his or her) Active Pokémon with 1 of (?:their|his or her) Benched Pokémon\. \(?Your opponent switches first\.\)?"
+     r"(?: \(?If a player does not have a Benched Pokémon, (?:they|he or she|that player) (?:don|doesn)['’]t switch Pokémon\.\))?"
+     r"|Your opponent switches (?:1 of his or her Defending Pokémon|the Defending Pokémon) with 1 of his or her Benched Pokémon, if any[.;] "
+     r"(?:You|then you) switch (?:1 of your|your) Active Pokémon with 1 of your Benched Pokémon, if any\."
+     r"|If your opponent has any Benched Pokémon, he or she chooses 1 of them and switches it with his or her Active Pokémon, then, if you "
+     r"have any Benched Pokémon, you switch 1 of them with your Active Pokémon\.",
+     switch_worth, do_escape_rope, True),     # Escape Rope (swsh5-125, ptcg#66), Warp Point
     (r"Shuffle up to (\d+) in any combination of Pokémon and Basic Energy cards from your discard pile into your deck\.", rod_worth, do_rod, False),
     (r"Your opponent discards cards from their hand until they have (\d+) cards in their hand\.", trim_worth, do_trim, False),
     (BOOST, boost_worth, do_boost, True),
@@ -1284,13 +1302,13 @@ CHOSEN_FOR_YOU = {}
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
 CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
-       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_self_damage: self_damage_can,
+       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_escape_rope: escape_rope_can, do_self_damage: self_damage_can,
        do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), do_opp_energy: lambda mt, p, m, card: bool(opp_energy_cards(mt, p, m)), do_trade: lambda mt, p, m, card: len([x for x in mt.t.zone(p, 'hand') if x is not card]) >= int(m.group(1)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
 CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
-           do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
+           do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_escape_rope: lambda m: "Neither player has a Benched Pokémon", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
            do_heal_counters: lambda m: "None of your Pokémon has damage counters",
            do_opp_energy: lambda m: f"Your opponent's {'Active Pokémon has' if m.group(3) and 'Active' in m.group(3) else 'Pokémon have'} no {'Special ' if m.group(2) else ''}Energy attached",
