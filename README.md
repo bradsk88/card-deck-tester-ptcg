@@ -1,28 +1,40 @@
 # card-deck-tester-ptcg
 
-Pokémon TCG plugin for [card-deck-tester](https://github.com/bradsk88/card-deck-tester). Card data
-comes from [TCGdex](https://tcgdex.dev) (free, keyless: the same source card-hub's autofill uses, so
-card-hub collection rows match by set name and number). It claims card-hub's `pokemon` rows.
+Pokémon TCG plugin for [card-deck-tester](https://github.com/bradsk88/card-deck-tester). Card data comes from [TCGdex](https://tcgdex.dev).
 
-## Rules
+![A deck with its checks](docs/deck.jpg)
 
-Default rules (`card_deck_tester_ptcg/rules.py`) read each card's TCGdex data:
+## Checks
 
-- 60 cards, max 4 copies by name (Basic Energy exempt), at least one Basic, 1 ACE SPEC, 1 Radiant
-- Evolution: every Stage 1/2 needs what it evolves from, or Rare Candy plus the Basic
-- Group synergy for "X's Pokémon" cards (Team Rocket's, Ethan's, ...): cards that reference a group
-  the deck lacks, "all your Pokémon must be X's" bonuses broken by other Pokémon, "N or more X's
-  Pokémon in play"
-- Energy coverage: attack costs and "Basic {G} Energy" searches with no Energy that provides them
+- 60 cards, 4 copies per name, at least one Basic, one ACE SPEC, one Radiant
+- Every Stage 1 and Stage 2 has what it evolves from, or Rare Candy and the Basic
+- Energy for every attack cost
+- Group cards ("Team Rocket's", "Iono's") have their group
 
-Format legality (Standard/Expanded) is not checked.
+Cards the defaults read wrongly get a fix in `card_deck_tester_ptcg/overrides.py`.
 
-Cards the defaults read wrongly get a fix in `card_deck_tester_ptcg/overrides.py`, keyed by card name.
+## Recommendations
+
+What the deck needs first, then cards its Energy already pays for.
+
+![Recommendations](docs/edit.jpg)
+
+## Battles
+
+Battles play each card's printed text. Anything not played yet is named in the log, with a link to report it.
+
+![Card view](docs/card.jpg)
+
+![Battle replay](docs/replay.jpg)
 
 ## Install
 
-Install card-deck-tester first, then this package (`pip install .`), or clone this repo into the
-core's `plugins/` folder for its Docker image.
+Clone into the core's `plugins/` folder, then build the core:
+
+```sh
+git clone https://github.com/bradsk88/card-deck-tester-ptcg plugins/card-deck-tester-ptcg
+docker compose up -d --build
+```
 
 ## Tests
 
@@ -30,3 +42,5 @@ core's `plugins/` folder for its Docker image.
 pip install -e ../card-deck-tester -e . pytest
 python -m pytest tests
 ```
+
+Unofficial fan project. Not affiliated with or endorsed by Nintendo, The Pokémon Company, Creatures or GAME FREAK.
