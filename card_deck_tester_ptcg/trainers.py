@@ -530,6 +530,44 @@ def do_look(mt, p, m, card):
                 t.move(x, "deck")
 
 
+# Energizing Present (Delibird me06-079, ptcg#61), Great Ball, Pokégear 3.0, Energy Loto, Bill's Analysis: of the top N cards
+# of the deck, those of a kind into the hand, the rest shuffled back in or onto the bottom; group 1 the N, 2 how many, 3 the kind
+LOOK_FOR = (r"Look at the top (\d+) cards of your deck(?:\.|,)(?: and)? (?:[Yy]ou may )?reveal (a|an|up to \d+|any number of) (.+?) you find "
+            r"there,? and put (?:it|them) into your hand\. Shuffle the other cards (?:back into your deck|and put them on the bottom of your deck)\.")
+
+
+def look_for_count(m, top):
+    if m.group(2) == "any number of":
+        return len(top)
+    return int(m.group(2).removeprefix("up to ")) if m.group(2).startswith("up to") else 1
+
+
+def look_for_worth(mt, p, m, card):
+    test, top = kind_test(mt, m.group(3)), mt.t.zone(p, "deck")[:int(m.group(1))]
+    if test is None or not top:
+        return None
+    return sum(need(mt, p, x) for x in pick(mt, p, [x for x in top if test(x)], look_for_count(m, top))) / 3
+
+
+def do_look_for(mt, p, m, card):
+    t, test = mt.t, kind_test(mt, m.group(3))
+    top = t.zone(p, "deck")[:int(m.group(1))]
+    got = choose_cards(mt, p, [x for x in top if test(x)], look_for_count(m, top), f"Choose a card from the top {len(top)} of your deck to put into your hand",
+                       among=top, kind=m.group(3), place=f"the top {mt.plural(len(top), 'card')} of your deck")
+    to_bottom = m.group(0).endswith("on the bottom of your deck.")
+    with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and takes {', '.join(mt.name(x) for x in got) or 'nothing'}; "
+                f"the rest are shuffled {'and go to the bottom of the deck' if to_bottom else 'back into the deck'}.", p):
+        for x in got:
+            t.move(x, "hand")
+        if to_bottom:
+            rest = [x for x in top if x not in got]
+            t.rng.shuffle(rest)
+            for x in rest:
+                t.move(x, "deck")
+        else:
+            t.shuffle(p)
+
+
 def generator_targets(mt, p, sym):
     return [x for x in mt.t.zone(p, "bench") if sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []}]
 
@@ -980,6 +1018,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"If you attached Energy to a Pokémon in this way, draw (a|\d+) cards?\.", ZERO, do_draw_if_attached, False),     # Teal Dance
     (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
      look_worth, do_look, False),
+    (LOOK_FOR, look_for_worth, do_look_for, False),
     (rf"Look at the top (\d+) cards of your deck and attach up to (\d+) Basic \{{([{SYMBOLS}])\}} Energy cards you find there to your Benched "
      r"\{\3\} Pokémon in any way you like\. Shuffle the other cards back into your deck\.", generator_worth, do_generator, False),
     (r"(?:If you do, s|S)witch (?:your Active Pokémon with 1 of your Benched Pokémon|1 of your (?:own )?Benched Pokémon with your Active "
@@ -1096,7 +1135,7 @@ def plan(raw):
                     out = None
                     break
         if out and raw.get("trainerType") != "Tool" and any(
-                eff[2] in (do_hand, do_bench, do_attach_self) and kind_test(_ANY_MT, m.group(3)) is None
+                eff[2] in (do_hand, do_bench, do_attach_self, do_look_for) and kind_test(_ANY_MT, m.group(3)) is None
                 or eff[2] is do_ability_cost and kind_test(_ANY_MT, m.group(2)) is None for eff, m in out):
             out = None                                    # a search for a kind this app can't read yet
         _plans[key] = out or None

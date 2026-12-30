@@ -2661,3 +2661,23 @@ def test_hacking_has_the_opponent_discard_only_once_you_did():
     with pytest.raises(Pending):
         mt.strike(0, mt.attacks(a)[0])
     assert t.pending["prompt"].startswith("Choose 2 cards to discard from your hand")
+
+
+def test_energizing_present_takes_an_energy_from_the_top_six_and_puts_the_rest_on_the_bottom():
+    """Energizing Present (Delibird me06-079, ptcg#61): Active only; the top 6 cards' Energy into the hand, the other 5 shuffled
+    onto the bottom; Great Ball's 'You may reveal a Pokémon ... Shuffle the other cards back into your deck' reads the same way."""
+    ep = ab_mon("Delibird", "Energizing Present", "Once during your turn, if this Pokémon is in the Active Spot, you may use this Ability. "
+                "Look at the top 6 cards of your deck, reveal an Energy card you find there, and put it into your hand. Shuffle the other "
+                "cards and put them on the bottom of your deck.")
+    fillers = [mon(f"F{i}") for i in range(1, 8)]
+    t, mt, a, d = table_with(ep, mon("Big", 300), deck=[fillers[0], energy("Water"), *fillers[1:]])
+    assert "off" not in ab_opt(mt, a)
+    trainers.use_ability(mt, 0, a, 0)
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Water Energy"]
+    deck = [mt.name(x) for x in t.zone(0, "deck")]
+    assert deck[:2] == ["F6", "F7"] and sorted(deck[2:]) == ["F1", "F2", "F3", "F4", "F5"]
+    great_ball = trainer("Great Ball W", "Item", "Look at the top 7 cards of your deck. You may reveal a Pokémon you find there and put it into "
+                         "your hand. Shuffle the other cards back into your deck.")
+    drayton = trainer("Drayton W", "Supporter", "Look at the top 8 cards of your deck. You may reveal a Pokémon and a Trainer card you find "
+                      "there and put them into your hand. Shuffle the other cards back into your deck.")
+    assert trainers.plan(great_ball) and not trainers.plan(drayton)
