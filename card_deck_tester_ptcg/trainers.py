@@ -398,6 +398,40 @@ def do_hand(mt, p, m, card):
         t.shuffle(p)
 
 
+# Irida (swsh10-147, ptcg#65) and its siblings (Arven, Piers, Hilda): one card of each of two kinds from the deck into the hand
+TWO_SEARCH = (r"Search your deck for (?:a|an) (?P<first>[^.,]+?) and (?:a|an) (?P<second>[^.,]+?), reveal them, and put them into your hand\. "
+              r"(?:Then, shuffle your deck|Shuffle your deck afterward)\.")
+
+
+def two_search_kinds(m):
+    return [m.group("first"), m.group("second")]
+
+
+def two_search_worth(mt, p, m, card):
+    deck, best = mt.t.zone(p, "deck"), []
+    for kind in two_search_kinds(m):
+        test = kind_test(mt, kind)
+        if test is None:
+            return None
+        best += pick(mt, p, [x for x in deck if test(x) and x not in best], 1)
+    if not best:
+        return 0.0 if p in mt.t.humans else None   # a person may search a deck that holds none: they learn it then
+    return sum(need(mt, p, x) for x in best) / 3
+
+
+def do_two_search(mt, p, m, card):
+    t, got = mt.t, []
+    for kind in two_search_kinds(m):
+        test = kind_test(mt, kind)
+        got += choose_cards(mt, p, [x for x in t.zone(p, "deck") if test(x) and x not in got], 1,
+                            f"Choose {'an' if kind[0] in 'AEIOU' else 'a'} {kind} from your deck to put into your hand", among=t.zone(p, "deck"), kind=kind)
+    with t.step(f"{t.names[p]} searches their deck for {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
+        for x in got:
+            t.move(x, "hand")
+            t.reveal(x)
+        t.shuffle(p)
+
+
 # Salvatore (sv05-160), Evosoda, Wally: a card from the deck that evolves from 1 of your Pokémon goes onto it; Salvatore's
 # only one with no Abilities, and it and Wally lift the rule against evolving a Pokémon put down this turn (group "any")
 EVOLVE_SEARCH = (r"Search your deck for a card that (has no Abilities and )?evolves from 1 of your Pokémon(?: \(excluding Pokémon-EX\))?,? and "
@@ -1097,6 +1131,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      r"draw (a|\d+) (?:more )?cards?\.)?", flip_draw_worth, do_flip_draw, False),
      # Drasna sv08-173, Gambler, Professor Birch's Observations (hand shuffled first); Picnicker, Roller Skates, Bug Catcher's "more"
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
+    (TWO_SEARCH, two_search_worth, do_two_search, False),     # before SEARCH, which would read "X and a Y" as one kind
     (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
     (SEARCH + r" and attach (?:it|them) to this Pokémon\. Then, shuffle your deck\.", attach_self_worth, do_attach_self, False),     # Abilities
     (rf"Attach (a|up to \d+) (Basic )?\{{([{SYMBOLS}])\}} Energy cards? from your hand to this Pokémon\.", hand_attach_worth, do_hand_attach,
@@ -1239,6 +1274,8 @@ def reads_unknown_kind(eff, m):
     Ability's cost, or the Energy and Pokémon a HAND_ATTACH_TO attaches."""
     if eff[2] in (do_hand, do_bench, do_attach_self, do_look_for):
         return kind_test(_ANY_MT, m.group(3)) is None
+    if eff[2] is do_two_search:
+        return any(kind_test(_ANY_MT, kind) is None for kind in two_search_kinds(m))
     if eff[2] is do_ability_cost:
         return kind_test(_ANY_MT, m.group(2)) is None
     if eff[2] is do_hand_attach_to:

@@ -2262,6 +2262,29 @@ def test_escape_rope_switches_both_active_pokemon_the_opponent_first():
     assert [mt.name(x) for x in t.zone(0, "active")] == ["Front"] and [mt.name(x) for x in t.zone(1, "active")] == ["Their Back"]
 
 
+IRIDA = trainer("Irida", "Supporter", "Search your deck for a Water Pokémon and an Item card, reveal them, and put them into your hand. "
+                "Then, shuffle your deck.")
+
+
+def test_irida_puts_a_water_pokemon_and_an_item_from_the_deck_into_the_hand():
+    """Irida (swsh10-147, ptcg#65) and its siblings (Arven, Piers, Hilda, Korrina): one card of each kind named; none of a
+    kind leaves just the other."""
+    for i, text in enumerate(("Search your deck for an Item card and a Pokémon Tool card, reveal them, and put them into your hand. Then, shuffle your deck.",
+                              "Search your deck for an Energy card and a Darkness Pokémon, reveal them, and put them into your hand. Then, shuffle your deck.",
+                              "Search your deck for a Fighting Pokémon and an Item card, reveal them, and put them into your hand. Shuffle your deck afterward.")):
+        assert trainers.plan(trainer(f"Two kinds {i}", "Supporter", text)), text     # its own id: plans cache by id
+    splash = mon("Splash", types=("Water",))
+    for deck, got in (([splash, NEST, FIRE, FIRE], ["Nest Ball", "Splash"]), ([FIRE, NEST, FIRE], ["Nest Ball"])):
+        card = lambda r: Card(r["id"], r["name"], "pokemon")
+        t = Table(ZONES, [[card(EMBER), card(IRIDA), *map(card, deck)], [card(EMBER), card(FIRE)]], ["A", "B"], 1)
+        mt = Match(t, {r["id"]: r for r in (EMBER, IRIDA, FIRE, *deck)})
+        t.move(t.zone(0, "deck")[0], "active"); t.move(t.zone(0, "deck")[0], "hand"); t.move(t.zone(1, "deck")[0], "active")
+        t.turn = 3
+        assert trainers.plan(IRIDA) and trainers.worth(mt, 0, t.zone(0, "hand")[0]) > 0
+        trainers.play(mt, 0, t.zone(0, "hand")[0])
+        assert sorted(mt.name(x) for x in t.zone(0, "hand")) == got, got
+
+
 def test_lass_shows_both_hands_and_shuffles_every_trainer_back():
     """Lass (base1-75, dev's 2026-12-23 20:54 shot: "Why can't I do anything with this?")."""
     lass = trainer("Lass", "Trainer", "You and your opponent show each other your hands, then shuffle all the Trainer cards from your hands "
