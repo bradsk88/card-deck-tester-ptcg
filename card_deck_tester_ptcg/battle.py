@@ -112,6 +112,10 @@ SWITCH_OUT = re.compile(FLIP_IF + rf"(?:[Ss]witch out your opponent's Active Pok
                         rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?|"
                         rf"(?P<may>You may have your opponent switch) (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
                         rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?)")
+# Destructive Flame (Heatmor me06-024, ptcg#59) and its siblings (~300 attacks: Hyper Beam, Pouty Slap, Mach Cut): an Energy
+# off the opponent's Active Pokémon, the attacker's side picking; group 1 the coin, "random" picked at random, "special" only Special
+DISCARD_THEIRS = re.compile(FLIP_IF + r"[Dd]iscard (?:an|(?P<random>a random)|(?P<special>a Special)) Energy(?: card)? (?:from|attached to) "
+                            r"(?:your opponent['’]s Active Pokémon|the Defending Pokémon)\.")
 # random cards discarded until the opponent has N in hand: group 1 the N
 HAND_DOWN_TO = re.compile(rf"(?:^|(?<=\. ))(?:Discard random cards from your opponent's hand until they have (\d+) cards in their hand|If your "
                           rf"opponent has \d+ or more cards in {THEIR} hand, discard a number of cards without looking until your "
@@ -362,7 +366,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, SWITCH_OUT, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, DISCARD_THEIRS, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -1326,6 +1330,8 @@ class Match:
             worth += 15 * (0.5 if m.group(1) else 1)
         if (m := PILFER.search(text)) and hand:
             worth += 10 * (0.5 if m.group(1) else 1)
+        if (m := DISCARD_THEIRS.search(text)) and self.their_energy_pool(d, m):
+            worth += 15 * (0.5 if m.group(1) else 1)
         if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
             worth += 12 * (hand - int(m.group(1) or m.group(2)))
         if m := HEAL_SELF.search(text):
@@ -1520,11 +1526,35 @@ class Match:
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
+        if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
+            self.discard_their_energy(a.owner, d, m)
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench"):
             person_chooses = m.group("may") and a.owner in t.humans
             if not person_chooses or t.choose(a.owner, f"{atk.get('name')}: have {t.names[d.owner]} switch {self.name(d)} out?", [
                     {"id": "switch", "label": "Switch", "uids": [d.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]) == "switch":
                 trainers.do_switch_out(self, a.owner, m, None)
+
+    def their_energy_pool(self, d, m):
+        """The Energy on the opponent's Active `d` a DISCARD_THEIRS match may discard."""
+        return [x for x in d.attached if self.raw(x).get("category") == "Energy" and not (m.group("special") and is_basic_energy(self.raw(x)))]
+
+    def discard_their_energy(self, p, d, m):
+        """DISCARD_THEIRS: `p`'s side discards an Energy from the opponent's Active `d`: a person picks, the AI takes a
+        Special Energy first, else the one that leaves `d` the fewest attacks it can pay for ("a random": at random)."""
+        t, pool = self.t, self.their_energy_pool(d, m)
+        if not pool:
+            return
+        def attacks_left(x):
+            rest = [energy_provides(self.raw(e)) for e in d.attached if self.raw(e).get("category") == "Energy" and e is not x]
+            return sum(can_pay(atk.get("cost") or [], rest) for atk in self.attacks(d) if atk)
+        if m.group("random"):
+            got = t.rng.choice(pool)
+        else:
+            ai = min(pool, key=lambda x: (is_basic_energy(self.raw(x)), attacks_left(x)))
+            many = len({self.name(x) for x in pool}) > 1
+            got = trainers.choose_cards(self, p, pool, 1, f"Choose an Energy to discard from {self.name(d)}", ai=[ai], exact=True)[0] if many else ai
+        with t.step(f"{t.names[p]} discards {self.name(got)} from {self.name(d)}.", p):
+            t.move(got, "discard")
 
     def snipe_plan(self, a, text, ask=False):
         """[(the other side's Benched Pokémon, damage to it)] for SNIPE / BENCH_COUNTERS in `text`: all of them for

@@ -2143,7 +2143,7 @@ def test_older_energy_discard_wordings_name_the_attacker():
     except Pending:
         assert t.pending["prompt"] == "Choose an Energy to discard from Charmander"
         assert sorted(o["label"] for o in t.pending["options"]) == ["Fire Energy", "Water Energy"]          # no "Take none": a cost
-    assert not effect_played({"effect": "Discard an Energy card attached to the Defending Pokémon."})
+    assert effect_played({"effect": "Discard an Energy card attached to the Defending Pokémon."})     # theirs: DISCARD_THEIRS (ptcg#59)
 
 
 def test_older_switch_and_gust_wordings_are_played():
@@ -2588,3 +2588,43 @@ def test_roar_has_the_opponent_switch_their_active_pokemon_after_the_damage():
     t.humans, t.choices = {0}, ["skip"]
     mt.strike(0, mt.attacks(a)[0])
     assert d.zone == "active"
+
+
+def their_energy_table(text, theirs):
+    """Heatmor (Fire Energy attached) against Big (300 HP) with the Energy in `theirs` attached and a Fire-only attack."""
+    heat = mon("Heatmor", attacks=[("Destructive Flame", ["Fire"], "30", text)])
+    big = {**mon("Big", 300), "attacks": [{"name": "Slam", "cost": ["Water"], "damage": "50"}]}
+    raws = {r["id"]: r for r in (heat, big, FIRE, *theirs)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(heat), card(FIRE)], [card(big), *map(card, theirs)]], ["A", "B"], 1)
+    a, e = t.zone(0, "deck")
+    d, *es = t.zone(1, "deck")
+    t.move(a, "active"); t.attach(e, a); t.move(d, "active")
+    for x in es:
+        t.attach(x, d)
+    t.turn = 3
+    return t, Match(t, raws), a, d
+
+
+def test_destructive_flame_discards_an_energy_from_the_defending_pokemon():
+    """Destructive Flame (Heatmor me06-024, ptcg#59): on heads, an Energy off the opponent's Active, the attacker's pick (the
+    AI takes the one that pays their attacks); "a Special Energy" only takes Special ones."""
+    from card_deck_tester.battle import Pending
+    flame = "Flip a coin. If heads, discard an Energy from your opponent's Active Pokémon."
+    t, mt, a, d = their_energy_table(flame, [energy("Water"), energy("Grass")])
+    assert effect_played(mt.attacks(a)[0])
+    t.flip = lambda *_a, **_k: True
+    mt.effects(a, d, mt.attacks(a)[0])
+    assert [mt.name(x) for x in d.attached] == ["Grass Energy"] and [mt.name(x) for x in a.attached] == ["Fire Energy"]
+    t, mt, a, d = their_energy_table(flame, [energy("Water"), energy("Grass")])
+    t.humans, t.choices, t.flip = {0}, [], lambda *_a, **_k: True
+    with pytest.raises(Pending):
+        mt.effects(a, d, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose an Energy to discard from Big"
+    t, mt, a, d = their_energy_table(flame, [energy("Water")])
+    t.flip = lambda *_a, **_k: False
+    mt.effects(a, d, mt.attacks(a)[0])
+    assert len(d.attached) == 1
+    t, mt, a, d = their_energy_table("Discard a Special Energy from your opponent's Active Pokémon.", [energy("Water")])
+    mt.effects(a, d, mt.attacks(a)[0])
+    assert len(d.attached) == 1                                  # a basic Energy: not Special
