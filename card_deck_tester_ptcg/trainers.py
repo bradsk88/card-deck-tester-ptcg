@@ -86,6 +86,24 @@ def count(word):
 RULE_BOX = re.compile(r"(?:\bex|[ -](?:EX|GX|V|VMAX|VSTAR|V-UNION)|\bPrism Star|◇)$")
 REMINDER = re.compile(r"\s*\(Pokémon ex, [^)]*have Rule Boxes\.\)")
 
+# Ancient and Future are printed on the card, not in TCGdex's data: known here by species, on the printings from Paradox Rift
+# (sv04) on: the sets below and the SV promos from 050 (the earlier Koraidon, Miraidon and Great Tusk ex were printed without)
+PARADOX_SPECIES = {
+    "Ancient": {"Great Tusk", "Scream Tail", "Brute Bonnet", "Flutter Mane", "Slither Wing", "Sandy Shocks", "Roaring Moon", "Koraidon",
+                "Walking Wake", "Gouging Fire", "Raging Bolt"},
+    "Future": {"Iron Treads", "Iron Bundle", "Iron Hands", "Iron Jugulis", "Iron Moth", "Iron Thorns", "Iron Valiant", "Miraidon",
+               "Iron Leaves", "Iron Boulder", "Iron Crown"},
+}
+PARADOX_SETS = {"sv04", "sv04.5", "sv05", "sv06", "sv06.5", "sv07", "sv08", "sv08.5", "sv09", "sv10", "sv10.5b", "sv10.5w"}
+FIRST_PARADOX_PROMO = 50
+
+
+def has_paradox_trait(raw, trait):
+    """Whether the Pokémon `raw` is printed with the Ancient or Future trait (see PARADOX_SPECIES)."""
+    set_id, _, number = (raw.get("id") or "").rpartition("-")
+    printed_with_traits = set_id in PARADOX_SETS or (set_id == "svp" and number.isdigit() and int(number) >= FIRST_PARADOX_PROMO)
+    return printed_with_traits and re.sub(r" ex$", "", raw.get("name") or "") in PARADOX_SPECIES[trait]
+
 
 def kind_test(mt, kind):
     """A test for the cards a search names, e.g. 'Basic Energy cards', 'Evolution Pokémon'. None if not understood."""
@@ -107,6 +125,12 @@ def kind_test(mt, kind):
         return lambda x: mt.is_pokemon(x) and not mt.is_basic(x)
     if kind == "Basic Pokémon":
         return mt.is_basic
+    if m := re.fullmatch(r"(?:(Basic) )?(Ancient|Future) Pokémon", kind):     # Primordial Beatdown, Professor Sada's Vitality
+        return lambda x: (mt.is_basic(x) if m.group(1) else mt.is_pokemon(x)) and has_paradox_trait(mt.raw(x), m.group(2))
+    if m := re.fullmatch(r"Stage ([12]) Pokémon", kind):
+        return lambda x: mt.is_pokemon(x) and mt.raw(x).get("stage") == f"Stage{m.group(1)}"
+    if m := re.fullmatch(r"([A-Z][\w.]*(?: [A-Z][\w.]*)*'s) Pokémon", kind):    # "Team Rocket's Pokémon" (Rocket Rush)
+        return lambda x: mt.is_pokemon(x) and mt.name(x).startswith(m.group(1) + " ")
     if m := re.fullmatch(r"Basic (.+'s) Pokémon", kind):
         return lambda x: mt.is_basic(x) and mt.name(x).startswith(m.group(1) + " ")
     if kind == "Basic Energy":

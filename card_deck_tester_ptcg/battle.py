@@ -253,6 +253,12 @@ IF_ENERGY_IN_PLAY = re.compile(rf"If you have (?:at least )?(\d+) (?:\{{([GRWLPF
 PER_ENERGY_ALL = re.compile(rf"This attack does (\d+) (more )?damage for each (?:\{{([GRWLPFDMNC])\}} |({_TYPES}) )?Energy attached to all of "
                             r"your (opponent's )?(?:(\w+'s) )?Pokémon\.")
 PER_THEIR_BENCH = re.compile(r"This attack does (\d+) (more )?damage for each of your opponent's Benched Pokémon\.")
+# "This attack does 30 damage for each of your Ancient Pokémon in play." (Primordial Beatdown, Koraidon sv05-119, ptcg#57; 64
+# attacks: "Pokémon", "{D} Pokémon", "Team Rocket's Pokémon", "Maushold"):
+# group 1 "plus" / 3 "more " (added to the printed damage), 2 how much for each, 4 "opponent's " (their side), "kind" what it
+# counts (see discard_kind), in the Active Spot and on the Bench
+PER_IN_PLAY = re.compile(r"(?:This attack does|Does) (?:\d+ damage (plus) )?(\d+) (more )?damage for each of your (opponent['’]s )?"
+                         r"(?P<kind>.+?) in play\.")
 # "This attack does 20 damage for each Pokémon in your discard pile that has the United Wings attack." (Dartrix sv06.5-004,
 # ptcg#50) and the other counts of a discard pile (~110 attacks: Mad Party, Bee Revenge, "{P} Pokémon", "Supporter card",
 # "Tatsugiri"): group 1 how much, 2 "more " (or the older "Does 10 damage plus"), "kind" what it counts (see discard_kind),
@@ -303,7 +309,8 @@ def hand_card_word(m):
     return (re.sub(r"\s*\bcards?$", "", m.group("kind")) + " card").strip()
 
 
-TRAITS = {"Ancient", "Future", "Team Plasma", "Prism Star", "Rapid Strike", "Single Strike", "Fusion Strike"}     # printed on the card, not in TCGdex's data: not counted
+TRAITS = {"Ancient", "Future", "Team Plasma", "Prism Star", "Rapid Strike", "Single Strike", "Fusion Strike",
+          "Ultra Beast", "Ultra Beasts"}     # printed on the card, not in TCGdex's data: not counted
 
 
 def discard_kind(kind):
@@ -314,9 +321,10 @@ def discard_kind(kind):
         return "type"
     if known_kind(kind):
         return lambda mt, x: trainers.kind_test(mt, kind)(x)
-    names = [n for n in re.split(r",? and |, ", re.sub(r" cards?$", "", kind)) if n]
+    names = [n for n in re.split(r",? and |, ", re.sub(r" cards?$", "", re.sub(r"</?em>", "", kind))) if n]
     word = r"(?:[A-Z][\w'’.-]*|ex|of|the)"
-    if names and all(re.fullmatch(rf"[A-Z][\w'’.-]*(?: {word})*", n) and not n.endswith(" Pokémon") for n in names) and not TRAITS & set(names):
+    # "Pokémon-GX and Pokémon-EX", "Pokémon V": kinds of card, not names
+    if names and all(re.fullmatch(rf"[A-Z][\w'’.-]*(?: {word})*", n) and not re.search(r"\bPokémon\b", n) for n in names) and not TRAITS & set(names):
         return lambda mt, x: mt.name(x) in names
     return None
 # "This attack does 30 more damage for each {C} in your opponent's Active Pokémon's Retreat Cost." (Superpowered Throw,
@@ -444,6 +452,7 @@ def effect_played(attack):
     """Whether all of the attack's text is played (see PLAYED; PER_DISCARD and HAND_COST only for kinds of cards known)."""
     text = attack.get("effect") or ""
     text = PER_DISCARD.sub(lambda m: "" if discard_kind(m.group("kind")) else m.group(), text)
+    text = PER_IN_PLAY.sub(lambda m: "" if discard_kind(m.group("kind")) not in (None, "type") else m.group(), text)
     text = HAND_COST.sub(lambda m: "" if known_kind(m.group("kind")) else m.group(), text)
     text = REVEAL_COUNT.sub(lambda m: "" if discard_kind(m.group("kind")) not in (None, "type") else m.group(), text)
     for pattern in PLAYED:
@@ -811,6 +820,10 @@ class Match:
         if m := PER_DISCARD.search(text):
             per = min(int(m.group(1)) * self.discard_count(d.owner if m.group(4) else a.owner, m), int(m.group("cap") or 10**6))
             base = base + per if m.group(2) else per
+        if (m := PER_IN_PLAY.search(text)) and (test := discard_kind(m.group("kind"))) not in (None, "type"):
+            side = 1 - a.owner if m.group(4) else a.owner
+            per = int(m.group(2)) * sum(1 for z in ("active", "bench") for x in self.t.zone(side, z) if test(self, x))
+            base = base + per if m.group(1) or m.group(3) else per
         if m := REVEAL_COUNT.search(text):
             per = int(m.group(2)) * self.reveal_count(a.owner, m)
             base = base + per if m.group(3) else per

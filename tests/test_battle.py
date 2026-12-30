@@ -2548,3 +2548,23 @@ def test_shred_ignores_damage_cuts_and_guards_on_the_defender_but_not_weakness()
     assert mt.adjusted(130, a, d, plain) == 0 and mt.adjusted(130, a, d, shred) == 260
     kora = {**mon("Koraidon"), "attacks": [shred]}
     assert not battle_gaps(kora)
+
+
+def test_primordial_beatdown_counts_your_ancient_pokemon_in_play():
+    """Primordial Beatdown (Koraidon sv05-119, ptcg#57): 30 for each of your Ancient Pokémon in play, the Active one too;
+    Ancient is printed from Paradox Rift on (sv01's Great Tusk ex wasn't), and the other in-play counts read the same way."""
+    beatdown = {"name": "Primordial Beatdown", "damage": "30×", "effect": "This attack does 30 damage for each of your Ancient Pokémon in play."}
+    kora = {**mon("Koraidon"), "id": "sv05-119", "attacks": [beatdown]}
+    tusk = {**mon("Great Tusk"), "id": "sv05-097"}
+    old_tusk = {**mon("Great Tusk ex"), "id": "sv01-123"}
+    promo_wake = {**mon("Walking Wake ex"), "id": "svp-066"}
+    t, mt, a, d = table_with(kora, mon("Big", 300), deck=[tusk, old_tusk, promo_wake, mon("Embling")])
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "bench")
+    assert effect_played(beatdown)
+    assert mt.damage(a, d, beatdown, 0, lambda: False) == 90       # Koraidon, Great Tusk and Walking Wake ex
+    rocket = {"damage": "20×", "effect": "This attack does 20 damage for each of your Team Rocket's Pokémon in play."}
+    plus = {"damage": "10+", "effect": "Does 10 damage plus 10 more damage for each of your Pokémon in play."}
+    assert effect_played(rocket) and effect_played(plus) and mt.damage(a, d, plus, 0, lambda: False) == 60
+    for kinds in ("Ultra Beasts", "Pokémon-GX and Pokémon-EX", "Rapid Strike Pokémon"):
+        assert not effect_played({"effect": f"This attack does 20 damage for each of your {kinds} in play."}), kinds
