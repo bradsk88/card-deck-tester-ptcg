@@ -2146,6 +2146,23 @@ def test_older_energy_discard_wordings_name_the_attacker():
     assert effect_played({"effect": "Discard an Energy card attached to the Defending Pokémon."})     # theirs: DISCARD_THEIRS (ptcg#59)
 
 
+def test_energy_attached_to_the_attacker_goes_back_to_the_hand():
+    """Spiral Shot (Quaquaval ex sv02-052, ptcg#63): "Put 2 Energy attached to this Pokémon into your hand.", and its siblings:
+    "an", "all", a type, and older wordings that name the attacker ("Return ... attached to Kyogre to your hand")."""
+    for text, left in (("Put 2 Energy attached to this Pokémon into your hand.", []),
+                       ("Put an Energy attached to this Pokémon into your hand.", ["Fire Energy"]),     # the AI keeps the Fire it attacks with
+                       ("Return 1 Water Energy attached to Quaquaval ex to your hand.", ["Fire Energy"]),
+                       ("Put all Energy attached to this Pokémon into your hand.", [])):
+        quaquaval = mon("Quaquaval ex", attacks=[("Spiral Shot", ["Fire"], "230", text)])
+        t, mt, a, d = table_with(quaquaval, mon("Big", 300), mine=[energy("Water"), FIRE])
+        held = len(t.zone(0, "hand"))
+        assert effect_played(mt.attacks(a)[0]), text
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.marks == 230 and [mt.name(x) for x in a.attached] == left, text
+        assert len(t.zone(0, "hand")) - held == 2 - len(left), text
+    assert not effect_played({"effect": "You may put an Energy attached to this Pokémon into your hand."})    # a choice: not this
+
+
 def test_older_switch_and_gust_wordings_are_played():
     """Switch (base1-95, dev's 2026-12-23 20:07 shot: "Why can't I use this?"), ex-era Switch, Lysandre, Guzma."""
     for i, text in enumerate(("Switch 1 of your own Benched Pokémon with your Active Pokémon.", "Switch 1 of your Benched Pokémon with your Active Pokémon.",

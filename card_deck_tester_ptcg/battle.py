@@ -54,6 +54,10 @@ LOCK = re.compile(r"(?:(?:Flip a coin\. )?(?P<flip>If tails, ))?(?:(?<!If you do
 # wordings name the attacker; a name holds no "."), "Discard a {R} Energy ... or this attack does nothing"
 DISCARD = re.compile(r"Discard (an|a|\d+|all) (?:(\w+|\{\w\}) )?Energy(?: cards?)? (?:from|attached to) (?:this Pokémon|[A-Z][^.{}]*?)"
                      r"(?: in order (?:to )?use this attack| or this attack does nothing)?\.")
+# "Put 2 Energy attached to this Pokémon into your hand." (Spiral Shot, Quaquaval ex sv02-052, ptcg#63) and its siblings,
+# older ones naming the attacker ("Return 2 Water Energy attached to Kyogre EX to your hand"); "You may put ..." is a choice, not this
+TO_HAND = re.compile(r"(?:Put|Return) (an|a|\d+|all) (?:(\w+|\{\w\}) )?Energy(?: cards?)? (?:from|attached to) (?:this Pokémon|[A-Z][^.{}]*?) "
+                     r"(?:in)?to your hand\.")
 # "Discard a Basic {G} Energy card from your hand. If you can't, this attack does nothing." (Power Shot, Decidueye
 # sv06.5-005, ptcg#51) and its siblings, some with no "does nothing" (Hidden Power: "Discard a card from your hand."):
 # group 1 how many, "kind" what (see trainers.kind_test; "card": any), "nothing" set when too few means no attack, "draw"
@@ -366,7 +370,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
-    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [TIERS, LOCK, DISCARD, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -1101,24 +1105,33 @@ class Match:
         """The attacker's own effects: discarding Energy from it, not attacking next turn. `coin`: the attack's coin
         (True heads) if it already flipped one, for an "If tails" of its own."""
         t, text = self.t, atk.get("effect") or ""
-        if m := DISCARD.search(text):
-            kind = m.group(2)
-            sym = kind[1] if kind and kind[0] == "{" else TYPE_SYMBOL.get(kind, "?")
-            pool = [x for x in a.attached if self.raw(x).get("category") == "Energy"
-                    and (not kind or kind == "Basic" and is_basic_energy(self.raw(x)) or kind == "Special" and not is_basic_energy(self.raw(x))
-                         or sym in energy_provides(self.raw(x)))]
-            n = len(pool) if m.group(1) == "all" else coins(m.group(1)) if m.group(1) != "an" else 1
-            got = pool[:n]
-            if n < len(pool) and len({self.name(x) for x in pool}) > 1:      # which ones is a choice: the AI keeps what pays this attack
-                keeps = lambda x: can_pay(atk.get("cost") or [], [energy_provides(self.raw(e)) for e in pool if e is not x])
-                got = trainers.choose_cards(self, a.owner, pool, n, f"Choose an Energy to discard from {self.name(a)}",
-                                            ai=sorted(pool, key=lambda x: not keeps(x))[:n], exact=True)
-            if got:
-                with t.step(f"{self.name(a)} discards {', '.join(self.name(x) for x in got)}.", a.owner):
-                    for x in got:
-                        t.move(x, "discard")
+        for pattern, zone in ((DISCARD, "discard"), (TO_HAND, "hand")):
+            if m := pattern.search(text):
+                self.energy_off(a, atk, m, zone)
         if (m := LOCK.search(text)) and (not m.group("flip") or not (coin if coin is not None else t.flip(atk.get("name", "")))):
             a.state["locked"] = (t.turn + 2, m.group("name"))
+
+    def energy_off(self, a, atk, m, zone):
+        """Takes the Energy a DISCARD or TO_HAND match names off `a`, into its owner's `zone` ("discard" or "hand"). Which
+        ones is a choice when they differ: the AI keeps what pays this attack."""
+        t, kind = self.t, m.group(2)
+        sym = kind[1] if kind and kind[0] == "{" else TYPE_SYMBOL.get(kind, "?")
+        pool = [x for x in a.attached if self.raw(x).get("category") == "Energy"
+                and (not kind or kind == "Basic" and is_basic_energy(self.raw(x)) or kind == "Special" and not is_basic_energy(self.raw(x))
+                     or sym in energy_provides(self.raw(x)))]
+        n = len(pool) if m.group(1) == "all" else coins(m.group(1)) if m.group(1) != "an" else 1
+        got = pool[:n]
+        if n < len(pool) and len({self.name(x) for x in pool}) > 1:
+            keeps = lambda x: can_pay(atk.get("cost") or [], [energy_provides(self.raw(e)) for e in pool if e is not x])
+            verb = "discard" if zone == "discard" else "put into your hand"
+            got = trainers.choose_cards(self, a.owner, pool, n, f"Choose an Energy to {verb} from {self.name(a)}",
+                                        ai=sorted(pool, key=lambda x: not keeps(x))[:n], exact=True)
+        if got:
+            names = ", ".join(self.name(x) for x in got)
+            said = f"discards {names}" if zone == "discard" else f"returns {names} to {t.names[a.owner]}'s hand"
+            with t.step(f"{self.name(a)} {said}.", a.owner):
+                for x in got:
+                    t.move(x, zone)
 
     def setup_rank(self, piece):
         """Best Active to start with first: the cheapest attack, then the most HP."""
