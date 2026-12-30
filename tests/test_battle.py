@@ -2681,3 +2681,31 @@ def test_energizing_present_takes_an_energy_from_the_top_six_and_puts_the_rest_o
     drayton = trainer("Drayton W", "Supporter", "Look at the top 8 cards of your deck. You may reveal a Pokémon and a Trainer card you find "
                       "there and put them into your hand. Shuffle the other cards back into your deck.")
     assert trainers.plan(great_ball) and not trainers.plan(drayton)
+
+
+def test_buddy_boost_attaches_one_of_each_type_to_electivire_and_magmortar():
+    """Buddy Boost (Magmortar me06-021, ptcg#62): a Basic Fire, a Basic Lightning or 1 of each from the hand, onto Electivire and
+    Magmortar only (in any way you like); Clairvoyant Sense's 'to 1 of your Benched Pokémon' reads the same way."""
+    from card_deck_tester.battle import Pending
+    bb = ab_mon("Magmortar", "Buddy Boost", "Once during your turn, you may use this Ability. Attach a Basic Fire Energy card, a Basic "
+                "Lightning Energy card, or 1 of each from your hand to your Electivire and Magmortar in any way you like.")
+    elec = {**mon("Electivire", types=("Lightning",)), "attacks": [{"name": "Zap", "cost": ["Lightning", "Lightning"], "damage": "90"}]}
+    other = mon("Other")
+    t, mt, a, d = table_with(bb, mon("Big", 300), deck=[elec, other, FIRE, energy("Lightning"), energy("Fire")])
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "bench" if mt.is_pokemon(x) else "hand")
+    assert "off" not in ab_opt(mt, a)
+    trainers.use_ability(mt, 0, a, 0)
+    on = {mt.name(x): sorted(mt.name(e) for e in x.attached) for x in t.zone(0, "active") + t.zone(0, "bench")}
+    assert sorted(e for es in on.values() for e in es) == ["Fire Energy", "Lightning Energy"] and on["Other"] == []
+    assert [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy"]                  # 1 of each at most
+    t, mt, a, d = table_with(bb, mon("Big", 300), deck=[elec, FIRE])
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "bench" if mt.is_pokemon(x) else "hand")
+    t.humans, t.choices = {0}, [f"take:{t.zone(0, 'hand')[0].uid}"]
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert t.pending["prompt"] == "Choose the Pokémon to attach Fire Energy to"
+    sense = trainer("Sense W", "Item", "Attach a Basic {P} Energy card from your hand to 1 of your Benched Pokémon.")
+    therapy = trainer("Therapy W", "Item", "Attach a Therapeutic Energy card from your hand to 1 of your Pokémon.")
+    assert trainers.plan(sense) and not trainers.plan(therapy)

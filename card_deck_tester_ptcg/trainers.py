@@ -512,6 +512,82 @@ def do_draw_if_attached(mt, p, m, card):
         do_draw(mt, p, m, card)
 
 
+# Buddy Boost (Magmortar me06-021, ptcg#62), Pyro Dance: a Basic Energy of one type, the other or 1 of each from the hand onto your
+# Pokémon in any way you like; Ripening Charge, Clairvoyant Sense, Golden Flame: Energy of a kind onto 1 of your (Benched) Pokémon
+# of a kind or by name. Groups: "n" how many, "energy" its kind (or "e1" and "e2"), "one" all onto the same one, "bench", "who"
+HAND_ATTACH_TO = (r"Attach (?:(?P<n>a|an|up to \d+) (?P<energy>[^,.]+?) cards?|a (?P<e1>[^,.]+?) card, a (?P<e2>[^,.]+?) card, or 1 of each) "
+                  r"from your hand to (?P<one>1 of )?your (?P<bench>Benched )?(?P<who>[^.]+?)(?: in any way you like)?\.")
+
+
+def pokemon_test(mt, who):
+    """A test for the Pokémon `who` names: a kind ('{P} Pokémon', "Ethan's Pokémon") or names ('Electivire and Magmortar');
+    None if not understood."""
+    if test := kind_test(mt, who):
+        return test
+    names = who.split(" and ")
+    if all(re.fullmatch(r"[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*)*", n) and "Pokémon" not in n for n in names):
+        return lambda x: mt.is_pokemon(x) and re.sub(r" ex$", "", mt.name(x)) in names
+    return None
+
+
+def hand_attach_to_known(m):
+    kinds = [m.group("energy")] if m.group("energy") else [m.group("e1"), m.group("e2")]
+    return all(kind_test(_ANY_MT, k) for k in kinds) and pokemon_test(_ANY_MT, m.group("who")) is not None
+
+
+def hand_attach_to_options(mt, p, m):
+    """(the Energy cards in `p`'s hand a HAND_ATTACH_TO match may attach, the Pokémon they may go onto)."""
+    t = mt.t
+    tests = [kind_test(mt, k) for k in ([m.group("energy")] if m.group("energy") else [m.group("e1"), m.group("e2")])]
+    onto = pokemon_test(mt, m.group("who"))
+    cards = [x for x in t.zone(p, "hand") if any(f(x) for f in tests)]
+    targets = [x for x in (t.zone(p, "bench") if m.group("bench") else t.zone(p, "active") + t.zone(p, "bench")) if onto(x)]
+    return cards, targets
+
+
+def hand_attach_to_count(m):
+    return 2 if m.group("e1") else num(m.group("n").replace("up to ", ""))
+
+
+def hand_attach_to_worth(mt, p, m, card):
+    cards, targets = hand_attach_to_options(mt, p, m)
+    if not targets:
+        return None
+    return min(len(cards), hand_attach_to_count(m)) * 1.0 if cards else (0.0 if p in mt.t.humans else None)
+
+
+def attach_target(mt, p, e, targets, prompt):
+    """The Pokémon of `targets` `p` attaches `e` to: a person picks, the AI the one nearest paying for its strongest attack."""
+    t = mt.t
+    if p in t.humans and len(targets) > 1:
+        c = t.choose(p, prompt, [{"id": f"onto:{x.uid}", "label": f"Attach to {mt.name(x)}", "short": "Attach here", "uids": [x.uid]}
+                                 for x in targets])
+        return t.pieces[int(c.split(":")[1])]
+    return min(targets, key=lambda x: mt.best_attack_need(x)[0] or 99)
+
+
+def do_hand_attach_to(mt, p, m, card):
+    t = mt.t
+    cards, targets = hand_attach_to_options(mt, p, m)
+    prompt = "Choose an Energy card from your hand to attach"
+    if m.group("e1"):                                  # at most 1 of each type
+        first_kind = kind_test(mt, m.group("e1"))
+        ai = [x for x in (next((x for x in cards if first_kind(x)), None), next((x for x in cards if not first_kind(x)), None)) if x]
+        got = choose_cards(mt, p, cards, 1, prompt, ai=ai[:1], place="your hand")
+        other = [x for x in cards if got and first_kind(x) != first_kind(got[0])]
+        got += choose_cards(mt, p, other, 1, prompt, ai=ai[1:], place="your hand") if other else []
+    else:
+        n = hand_attach_to_count(m)
+        got = choose_cards(mt, p, cards, n, prompt, ai=cards[:n], place="your hand")
+    if not got or not targets:
+        return
+    same = m.group("one") and attach_target(mt, p, got[0], targets, f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to")
+    onto = [(e, same or attach_target(mt, p, e, targets, f"Choose the Pokémon to attach {mt.name(e)} to")) for e in got]
+    with t.step(f"{t.names[p]} attaches {', '.join(f'{mt.name(e)} to {mt.name(pk)}' for e, pk in onto)} from their hand.", p):
+        for e, pk in onto:
+            t.attach(e, pk)
+
+
 def look_worth(mt, p, m, card):
     top = mt.t.zone(p, "deck")[:int(m.group(1))]
     return sum(need(mt, p, x) for x in pick(mt, p, top, int(m.group(2)))) / 3 if top else None
@@ -1016,6 +1092,7 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"Attach (a|up to \d+) (Basic )?\{{([{SYMBOLS}])\}} Energy cards? from your hand to this Pokémon\.", hand_attach_worth, do_hand_attach,
      False),                                   # Abilities: Battle-Hardened (as it's benched), Fiery Flapping
     (r"If you attached Energy to a Pokémon in this way, draw (a|\d+) cards?\.", ZERO, do_draw_if_attached, False),     # Teal Dance
+    (HAND_ATTACH_TO, hand_attach_to_worth, do_hand_attach_to, False),
     (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
      look_worth, do_look, False),
     (LOOK_FOR, look_for_worth, do_look_for, False),
@@ -1136,7 +1213,8 @@ def plan(raw):
                     break
         if out and raw.get("trainerType") != "Tool" and any(
                 eff[2] in (do_hand, do_bench, do_attach_self, do_look_for) and kind_test(_ANY_MT, m.group(3)) is None
-                or eff[2] is do_ability_cost and kind_test(_ANY_MT, m.group(2)) is None for eff, m in out):
+                or eff[2] is do_ability_cost and kind_test(_ANY_MT, m.group(2)) is None
+                or eff[2] is do_hand_attach_to and not hand_attach_to_known(m) for eff, m in out):
             out = None                                    # a search for a kind this app can't read yet
         _plans[key] = out or None
     return _plans[key]
