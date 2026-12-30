@@ -315,22 +315,29 @@ def their_mover_worth(mt, p, m, card):
     return pl[3] if pl and pl[3] > 0 else None
 
 
+def pick_their_move(mt, p, m, src):
+    """(from, how many, onto) a person picks for moving damage counters between the other side's Pokémon; `src` the AI's
+    from, offered first."""
+    t = mt.t
+    theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+    src = pick_in_play(mt, p, [y for y in theirs if y.marks >= (10 if m.group(1) else 10 * int(m.group(2)))],
+                       "Choose your opponent's Pokémon to move damage counters from", "Move from", src)
+    most = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
+    k = most
+    if m.group(1) and most > 1:
+        c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
+                     [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": []} for i in range(most, 0, -1)])
+        k = int(c.split(":")[1])
+    c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
+                 [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid]} for y in theirs if y is not src])
+    return src, k, t.pieces[int(c.split(":")[1])]
+
+
 def do_their_mover(mt, p, m, card):
     t = mt.t
     src, k, dst, _ = their_mover_plan(mt, p, m)
     if p in t.humans:
-        theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
-        src = pick_in_play(mt, p, [y for y in theirs if y.marks >= (10 if m.group(1) else 10 * int(m.group(2)))],
-                           "Choose your opponent's Pokémon to move damage counters from", "Move from", src)
-        most = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
-        k = most
-        if m.group(1) and most > 1:
-            c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
-                         [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": []} for i in range(most, 0, -1)])
-            k = int(c.split(":")[1])
-        c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
-                     [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid]} for y in theirs if y is not src])
-        dst = t.pieces[int(c.split(":")[1])]
+        src, k, dst = pick_their_move(mt, p, m, src)
     with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
         t.mark(src, src.marks - 10 * k)
         t.mark(dst, dst.marks + 10 * k, source=src)
@@ -485,32 +492,41 @@ EVOLVE_SEARCH = (r"Search your deck for a card that (has no Abilities and )?evol
                  r"down when you were setting up to play) or on a Pokémon that was put into play this turn\.")
 
 
-def evolve_pairs(mt, p, m, only=None):
-    """(card in the deck, the Pokémon in play it evolves) pairs this search may make; `only`: that Pokémon alone."""
+def evolve_search_terms(m):
+    """(no Abilities, the rule against evolving a Pokémon put down this turn) as an EVOLVE_SEARCH match prints them."""
+    return m.group(1) is not None, m.group("rule") is not None
+
+
+def evolve_pairs(mt, p, no_abilities=False, rule=False, only=None):
+    """(card in the deck, the Pokémon in play it evolves) pairs a search may make; `only`: that Pokémon alone."""
     t = mt.t
-    rule = m.group("rule") is not None
     mine = [pk for pk in t.zone(p, "active") + t.zone(p, "bench") if (only is None or pk is only)
             and (not rule or (t.turn > 2 and pk.state.get("in", 0) < t.turn))]
-    return [(x, pk) for x in t.zone(p, "deck") if mt.is_pokemon(x) and not (m.group(1) and mt.raw(x).get("abilities"))
+    return [(x, pk) for x in t.zone(p, "deck") if mt.is_pokemon(x) and not (no_abilities and mt.raw(x).get("abilities"))
             for pk in mine if mt.raw(x).get("evolveFrom") == mt.name(pk)]
 
 
-def evolve_kind(m):
-    return f"Pokémon{' with no Abilities' if m.group(1) else ''} that evolves from 1 of yours"
+def evolve_kind(no_abilities):
+    return f"Pokémon{' with no Abilities' if no_abilities else ''} that evolves from 1 of yours"
 
 
 def evolve_search_worth(mt, p, m, card):
-    if evolve_pairs(mt, p, m):
+    if evolve_pairs(mt, p, *evolve_search_terms(m)):
         return 2.5
     return 0.0 if p in mt.t.humans and mt.t.zone(p, "deck") else None   # a person may search a deck that holds none
 
 
-def do_evolve_search(mt, p, m, card, only=None):
+def do_evolve_search(mt, p, m, card):
+    evolve_from_deck(mt, p, *evolve_search_terms(m))
+
+
+def evolve_from_deck(mt, p, no_abilities=False, rule=False, only=None):
+    """A card from `p`'s deck evolves 1 of their Pokémon (`only`: that one), their pick; the deck is shuffled after."""
     t = mt.t
-    pairs = evolve_pairs(mt, p, m, only)
+    pairs = evolve_pairs(mt, p, no_abilities, rule, only)
     best = max(pairs, key=lambda xy: (xy[1].zone == "active", mt.hp(xy[0])), default=None)
     got = choose_cards(mt, p, [x for x, _ in pairs], 1, "Choose a card from your deck to evolve 1 of your Pokémon",
-                       ai=[best[0]] if best else [], among=t.zone(p, "deck"), kind=evolve_kind(m))
+                       ai=[best[0]] if best else [], among=t.zone(p, "deck"), kind=evolve_kind(no_abilities))
     if got:
         x = got[0]
         onto = list({pk.uid: pk for y, pk in pairs if mt.name(y) == mt.name(x)}.values())
@@ -1385,15 +1401,22 @@ def worth(mt, p, card, pl=None):
 CHOSEN_FOR_YOU = {}
 
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
-CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")), do_their_mover: lambda mt, p, m, card: their_mover_plan(mt, p, m) is not None,
+CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
+       do_their_mover: lambda mt, p, m, card: their_mover_plan(mt, p, m) is not None,
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
-       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_escape_rope: escape_rope_can, do_self_damage: self_damage_can,
+       do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can,
+       do_escape_rope: escape_rope_can,
+       do_self_damage: self_damage_can,
        do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), do_opp_energy: lambda mt, p, m, card: bool(opp_energy_cards(mt, p, m)), do_trade: lambda mt, p, m, card: len([x for x in mt.t.zone(p, 'hand') if x is not card]) >= int(m.group(1)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
-CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_their_mover: lambda m: "None of your opponent's Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
-           do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_escape_rope: lambda m: "Neither player has a Benched Pokémon", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
+CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters",
+           do_their_mover: lambda m: "None of your opponent's Pokémon has damage counters",
+           do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
+           do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in",
+           do_escape_rope: lambda m: "Neither player has a Benched Pokémon",
+           do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
            do_heal_counters: lambda m: "None of your Pokémon has damage counters",
            do_opp_energy: lambda m: f"Your opponent's {'Active Pokémon has' if m.group(3) and 'Active' in m.group(3) else 'Pokémon have'} no {'Special ' if m.group(2) else ''}Energy attached",

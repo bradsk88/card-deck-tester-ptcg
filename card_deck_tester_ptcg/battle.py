@@ -111,20 +111,21 @@ PILFER = re.compile(FLIP_IF + r"(?:[Cc]hoose (a|\d+) random cards? from your opp
 # Roar (Growlithe me06-018, ptcg#58) and its siblings (~160 attacks: Wing Flick, Kick Away, Whirlwind): after the damage the
 # opponent switches their Active Pokémon with 1 of their Benched Pokémon, their own pick (trainers.do_switch_out); group 1 the coin,
 # "may" the attacker's side chooses whether to (the AI always does)
-SWITCH_OUT = re.compile(r"(?:(?<=with 1 of your Benched Pokémon\. )If you do, |" + FLIP_IF + ")" + rf"(?:[Ss]witch out your opponent's Active Pokémon to the Bench\.(?: (?:<em>)?\(Your opponent chooses the new "
+SWITCH_OUT = re.compile(r"(?:(?<=with 1 of your Benched Pokémon\. )If you do, |" + FLIP_IF + ")"
+                         + rf"(?:[Ss]witch out your opponent's Active Pokémon to the Bench\.(?: (?:<em>)?\(Your opponent chooses the new "
                         rf"Active Pokémon\.\)(?:</em>)?)?|(?:Then, y|[Yy])our opponent switches (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
                         rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?|"
                         rf"(?P<may>You may have your opponent switch) (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
                         rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?)")
 # Exciting Dance (Quaquaval ex sv02-052, ptcg#67) and its siblings (Bounce, ~130 attacks): the attacker switches with 1 of your
-# Benched Pokémon, your pick; "You may" a person may decline; a SWITCH_OUT that follows with "If you do," needs the switch
+# Benched Pokémon, your pick; "You may" a person may decline
 SELF_SWITCH = re.compile(r"(?:(?P<may>You may s)|S)witch (?:this Pokémon|[A-Z][\w'’ -]*?) with 1 of your Benched Pokémon\.")
 # Expert Nurturer (Indeedee sv01-153, ptcg#64) and Ascension (Dwebble sv10-011, "from this Pokémon": the attacker only): a card
-# from the deck evolves 1 of your Pokémon, as trainers.EVOLVE_SEARCH does; group 1 "no Abilities" and "rule" (no evolving a Pokémon
-# put down this turn) never take part, as an attack prints neither
-EVOLVE_ATTACK = re.compile(r"(?P<no_abilities>(?!))?Search your deck for a card that evolves from (?:1 of your Pokémon|(?P<self>this Pokémon)) and "
+# from the deck evolves 1 of your Pokémon, as trainers.EVOLVE_SEARCH does, with no "no Abilities" and no rule against a
+# Pokémon put down this turn, as an attack prints neither
+EVOLVE_ATTACK = re.compile(r"Search your deck for a card that evolves from (?:1 of your Pokémon|(?P<self>this Pokémon)) and "
                            r"put it onto (?:that|this) Pokémon(?: to evolve it\.|\. \(This counts as evolving this Pokémon\.\)) "
-                           r"(?:Then, shuffle your deck|Shuffle your deck afterward)\.(?P<rule>(?!))?")
+                           r"(?:Then, shuffle your deck|Shuffle your deck afterward)\.")
 # Destructive Flame (Heatmor me06-024, ptcg#59) and its siblings (~300 attacks: Hyper Beam, Pouty Slap, Mach Cut): an Energy
 # off the opponent's Active Pokémon, the attacker's side picking; group 1 the coin, "random" picked at random, "special" only Special
 DISCARD_THEIRS = re.compile(FLIP_IF + r"[Dd]iscard (?:an|(?P<random>a random)|(?P<special>a Special)) Energy(?: card)? (?:from|attached to) "
@@ -379,11 +380,17 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin until you get tails\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
-    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] + [TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+    r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
+    + [TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
                                                             SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
+
+
+def switch_out_needs_self_switch(text, s):
+    """Whether the opponent's switch-out follows the SELF_SWITCH match `s` with "If you do,", so it happens only if that switched."""
+    return bool(s) and text[s.end():].startswith(" If you do,")
 
 
 def coins(s):
@@ -1137,7 +1144,7 @@ class Match:
                                         ai=sorted(pool, key=lambda x: not keeps(x))[:n], exact=True)
         if got:
             names = ", ".join(self.name(x) for x in got)
-            said = f"discards {names}" if zone == "discard" else f"returns {names} to {t.names[a.owner]}'s hand"
+            said = f"discards {names}" if zone == "discard" else f"puts {names} into {t.names[a.owner]}'s hand"
             with t.step(f"{self.name(a)} {said}.", a.owner):
                 for x in got:
                     t.move(x, zone)
@@ -1566,11 +1573,11 @@ class Match:
         if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
         if m := EVOLVE_ATTACK.search(text):
-            trainers.do_evolve_search(self, a.owner, m, None, only=a if m.group("self") else None)
+            trainers.evolve_from_deck(self, a.owner, only=a if m.group("self") else None)
         s = SELF_SWITCH.search(text)
         switched = bool(s) and a.zone == "active" and self.switch_self(a, atk, s)
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \
-                and (switched or not (s and text[s.end():].startswith(" If you do,"))):
+                and (switched or not switch_out_needs_self_switch(text, s)):
             self.switch_out_defender(a, d, atk, m)
 
     def opponent_discards_from_hand(self, o, m):
@@ -1587,8 +1594,9 @@ class Match:
         t, p = self.t, a.owner
         if not t.zone(p, "bench"):
             return False
-        if m.group("may") and p in t.humans and t.choose(p, f"{atk.get('name')}: switch {self.name(a)} with 1 of your Benched Pokémon?", [
-                {"id": "switch", "label": "Switch", "uids": [a.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]) != "switch":
+        asked = f"{atk.get('name')}: switch {self.name(a)} with 1 of your Benched Pokémon?"
+        options = [{"id": "switch", "label": "Switch", "uids": [a.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]
+        if m.group("may") and p in t.humans and t.choose(p, asked, options) != "switch":
             return False
         trainers.do_switch(self, p, m, None)
         return True

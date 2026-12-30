@@ -509,32 +509,41 @@ def snipe_table(text, marks=(0, 30)):
     return t, Match(t, raws), a, d, s1, s2
 
 
+EXCITING_DANCE = ("Switch this Pokémon with 1 of your Benched Pokémon. If you do, switch out your opponent's Active Pokémon to the "
+                  "Bench. (Your opponent chooses the new Active Pokémon.)")
+
+
 def test_exciting_dance_switches_the_attacker_then_switches_their_active_out():
     """Exciting Dance (Quaquaval ex sv02-052, ptcg#67) and its siblings (Bounce, Wormhole, Rapid Spin): the attacker switches with
-    1 of your Benched Pokémon first, then "If you do" switches their Active out; "You may" lets a person say no."""
-    dance = ("Switch this Pokémon with 1 of your Benched Pokémon. If you do, switch out your opponent's Active Pokémon to the Bench. "
-             "(Your opponent chooses the new Active Pokémon.)")
-    for text in (dance, "Switch this Pokémon with 1 of your Benched Pokémon.", "Switch Exeggutor with 1 of your Benched Pokémon.",
+    1 of your Benched Pokémon first, then "If you do" switches their Active out."""
+    for text in (EXCITING_DANCE, "Switch this Pokémon with 1 of your Benched Pokémon.", "Switch Exeggutor with 1 of your Benched Pokémon.",
                  "Switch this Pokémon with 1 of your Benched Pokémon. If you do, your opponent switches their Active Pokémon with 1 of "
                  "their Benched Pokémon.",
                  "Switch this Pokémon with 1 of your Benched Pokémon. Then, your opponent switches his or her Active Pokémon with 1 of "
                  "his or her Benched Pokémon.", "You may switch this Pokémon with 1 of your Benched Pokémon."):
         assert effect_played({"effect": text}), text
-    t, mt, a, d, s1, s2 = snipe_table(dance)
+    t, mt, a, d, s1, s2 = snipe_table(EXCITING_DANCE)
     mine = t.zone(0, "prizes")[0]
     t.move(mine, "bench")
     mt.strike(0, mt.attacks(a)[0])
     assert a.zone == "bench" and t.zone(0, "active") == [mine] and d.zone == "bench" and t.zone(1, "active")[0] in (s1, s2)
     log = " ".join(s["log"] for s in t.steps)
     assert log.index("A switches Sneasel with Embling.") < log.index("B switches Big out for Sprig.")
-    t, mt, a, d, s1, s2 = snipe_table(dance)      # no Bench of your own: no switch, so theirs doesn't switch either
+
+
+def test_exciting_dance_with_no_bench_of_your_own_leaves_their_active_as_the_switch_needs_yours():
+    t, mt, a, d, s1, s2 = snipe_table(EXCITING_DANCE)
     mt.strike(0, mt.attacks(a)[0])
     assert a.zone == "active" and d.zone == "active"
-    t, mt, a, d, s1, s2 = snipe_table("You may switch this Pokémon with 1 of your Benched Pokémon.")
-    t.move(t.zone(0, "prizes")[0], "bench")
-    t.humans, t.choices = {0}, ["skip"]
-    mt.strike(0, mt.attacks(a)[0])
-    assert a.zone == "active"
+
+
+def test_you_may_switch_lets_a_person_keep_the_attacker_active_or_switch_it():
+    for choice, zone in (("skip", "active"), ("switch", "bench")):
+        t, mt, a, d, s1, s2 = snipe_table("You may switch this Pokémon with 1 of your Benched Pokémon.")
+        t.move(t.zone(0, "prizes")[0], "bench")
+        t.humans, t.choices = {0}, [choice]
+        mt.strike(0, mt.attacks(a)[0])
+        assert a.zone == zone, choice
 
 
 def test_damage_to_the_other_sides_bench():
@@ -1560,27 +1569,57 @@ SPOONS = {**mon("Radiant Alakazam", 130, types=("Psychic",)), "id": "t-ralakazam
           "effect": "Once during your turn, you may move up to 2 damage counters from 1 of your opponent's Pokémon to another of their Pokémon."}]}
 
 
-def test_painful_spoons_moves_counters_between_their_pokemon():
-    """ptcg#69: Painful Spoons (Radiant Alakazam swsh12-059): greyed while none of their Pokémon has damage counters; the AI
-    moves up to 2 from one of theirs onto another it Knocks Out."""
+def spoons_table(effect=SPOONS["abilities"][0]["effect"], card_id=SPOONS["id"]):
+    """Seat 0: Radiant Alakazam (`card_id`: each wording its own, as plans cache by id) Active with an Ability of `effect`;
+    seat 1: Big (300 HP) Active, two Sprig (60 HP) Benched."""
+    spoons = {**SPOONS, "id": card_id, "abilities": [{**SPOONS["abilities"][0], "effect": effect}]}
     big = mon("Big", 300)
     card = lambda r: Card(r["id"], r["name"], "pokemon")
-    t = Table(ZONES, [[card(SPOONS)] + [card(FIRE)] * 3, [card(big), card(SPROUT), card(SPROUT)]], ["A", "B"], 1)
+    t = Table(ZONES, [[card(spoons)] + [card(FIRE)] * 3, [card(big), card(SPROUT), card(SPROUT)]], ["A", "B"], 1)
     a = t.zone(0, "deck")[0]
     t.move(a, "active"); t.draw(0, 3, src="deck", dst="prizes")
     d, s1, s2 = t.zone(1, "deck")
     t.move(d, "active"); t.move(s1, "bench"); t.move(s2, "bench")
     t.turn = 3
-    mt = Match(t, {r["id"]: r for r in (SPOONS, FIRE, big, SPROUT)})
+    return t, Match(t, {r["id"]: r for r in (spoons, FIRE, big, SPROUT)}), a, d, s1, s2
+
+
+def test_painful_spoons_is_greyed_while_none_of_their_pokemon_has_damage_counters():
+    """ptcg#69: Painful Spoons (Radiant Alakazam swsh12-059)."""
+    t, mt, a, d, s1, s2 = spoons_table()
     opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
     assert opt["off"] == "None of your opponent's Pokémon has damage counters"
+
+
+def test_painful_spoons_ai_moves_counters_onto_one_it_knocks_out():
+    t, mt, a, d, s1, s2 = spoons_table()
     t.mark(d, 20); t.mark(s1, 40)
     mt.use_abilities(0)
     assert d.marks == 0 and s1.zone == "discard"     # 2 counters off Big: 40 + 20 >= 60, Knocked Out
-    t.humans, t.choices = {0}, ["n:1", f"onto:{s2.uid}"]     # a person: from Big (the only damaged one), 1 counter, onto the other Sprig
+
+
+def test_painful_spoons_ai_with_no_knock_out_moves_counters_onto_their_active():
+    t, mt, a, d, s1, s2 = spoons_table()
+    t.mark(s1, 20)
+    mt.use_abilities(0)
+    assert s1.marks == 0 and d.marks == 20 and s2.marks == 0
+
+
+def test_painful_spoons_asks_a_person_how_many_and_onto_which():
+    t, mt, a, d, s1, s2 = spoons_table()
+    t.humans, t.choices = {0}, ["n:1", f"onto:{s2.uid}"]     # from Big (the only damaged one), 1 counter, onto the other Sprig
     t.mark(d, 20)
     trainers.use_ability(mt, 0, a, 0)
     assert d.marks == 10 and s2.marks == 10
+
+
+def test_moving_an_exact_count_of_their_damage_counters_asks_a_person_only_onto_which():
+    exact = "Once during your turn, you may move 2 damage counters from 1 of your opponent's Pokémon to another of their Pokémon."
+    t, mt, a, d, s1, s2 = spoons_table(exact, "t-ralakazam-exact")
+    t.humans, t.choices = {0}, [f"onto:{s2.uid}"]     # no "how many" question: an "n:" pick here would fail
+    t.mark(d, 20)
+    trainers.use_ability(mt, 0, a, 0)
+    assert d.marks == 0 and s2.marks == 20
 
 
 def test_adrena_brain_asks_a_person_how_many_and_onto_which():
@@ -1872,9 +1911,9 @@ def test_salvatore_evolves_from_the_deck_even_a_pokemon_put_down_this_turn():
         trainers.play(mt, 0, s)
     assert [o["label"] for o in t.pending["options"] if o.get("pick")] == ["Plain Dubwool"]    # Dubwool has an Ability
     t, mt, w, s = salvatore_table(EVOSODA)
-    assert trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"])) == []    # Wooloo came in this turn
+    assert trainers.evolve_pairs(mt, 0, *trainers.evolve_search_terms(re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"]))) == []    # Wooloo came in this turn
     w.state["in"] = 1
-    assert len(trainers.evolve_pairs(mt, 0, re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"]))) == 2
+    assert len(trainers.evolve_pairs(mt, 0, *trainers.evolve_search_terms(re.fullmatch(trainers.EVOLVE_SEARCH, EVOSODA["effect"])))) == 2
 
 
 def test_expert_nurturer_evolves_a_pokemon_from_the_deck():
@@ -1883,7 +1922,9 @@ def test_expert_nurturer_evolves_a_pokemon_from_the_deck():
     nurturer = "Search your deck for a card that evolves from 1 of your Pokémon and put it onto that Pokémon to evolve it. Then, shuffle your deck."
     ascension = "Search your deck for a card that evolves from this Pokémon and put it onto this Pokémon to evolve it. Then, shuffle your deck."
     for text, deck, top in ((nurturer, [mon("Big Indeedee", stage="Stage1", evolve_from="Indeedee"), FIRE], "Big Indeedee"),
+                            # from this Pokémon: the attacker evolves
                             (ascension, [mon("Big Indeedee", stage="Stage1", evolve_from="Indeedee"), FIRE], "Big Indeedee"),
+                            # nothing in the deck evolves from the attacker: no evolving
                             (ascension, [mon("Crustle", stage="Stage1", evolve_from="Dwebble"), FIRE], "Indeedee")):
         indeedee = mon("Indeedee", attacks=[("Expert Nurturer", ["Colorless"], "", text)])
         t, mt, a, d = table_with(indeedee, mon("Big", 300), deck=deck)
@@ -2224,8 +2265,8 @@ def test_energy_attached_to_the_attacker_goes_back_to_the_hand():
     "an", "all", a type, and older wordings that name the attacker ("Return ... attached to Kyogre to your hand")."""
     for text, left in (("Put 2 Energy attached to this Pokémon into your hand.", []),
                        ("Put an Energy attached to this Pokémon into your hand.", ["Fire Energy"]),     # the AI keeps the Fire it attacks with
-                       ("Return 1 Water Energy attached to Quaquaval ex to your hand.", ["Fire Energy"]),
-                       ("Put all Energy attached to this Pokémon into your hand.", [])):
+                       ("Return 1 Water Energy attached to Quaquaval ex to your hand.", ["Fire Energy"]),     # names the attacker; Water only
+                       ("Put all Energy attached to this Pokémon into your hand.", [])):     # all: none left
         quaquaval = mon("Quaquaval ex", attacks=[("Spiral Shot", ["Fire"], "230", text)])
         t, mt, a, d = table_with(quaquaval, mon("Big", 300), mine=[energy("Water"), FIRE])
         held = len(t.zone(0, "hand"))
@@ -2250,14 +2291,15 @@ ESCAPE_ROPE = ("Each player switches their Active Pokémon with 1 of their Bench
                "not have a Benched Pokémon, they don't switch Pokémon.)")
 
 
-def escape_rope_table(my_bench=True):
-    """Seat 0 holds Escape Rope, with Front Active and (`my_bench`) Back on the Bench; seat 1 has Their Front and Their Back."""
+def escape_rope_table(my_bench=True, their_bench=True):
+    """Seat 0 holds Escape Rope, with Front Active and (`my_bench`) Back on the Bench; seat 1 has Their Front and
+    (`their_bench`) Their Back."""
     rope, mine, theirs = trainer("Escape Rope", "Item", ESCAPE_ROPE), [mon("Front", 100), mon("Back", 100)], [mon("Their Front", 100), mon("Their Back", 100)]
     card = lambda r: Card(r["id"], r["name"], "pokemon")
-    t = Table(ZONES, [[*map(card, mine[:1 + my_bench]), card(rope)], list(map(card, theirs))], ["A", "B"], 1)
-    for q in (0, 1):
+    t = Table(ZONES, [[*map(card, mine[:1 + my_bench]), card(rope)], list(map(card, theirs[:1 + their_bench]))], ["A", "B"], 1)
+    for q, bench in ((0, my_bench), (1, their_bench)):
         t.move(t.zone(q, "deck")[0], "active")
-        if q or my_bench:
+        if bench:
             t.move(t.zone(q, "deck")[0], "bench")
     t.move(t.zone(0, "deck")[0], "hand")
     t.turn = 3
@@ -2279,14 +2321,23 @@ def test_escape_rope_switches_both_active_pokemon_the_opponent_first():
                               "If your opponent has any Benched Pokémon, he or she chooses 1 of them and switches it with his or her Active Pokémon, "
                               "then, if you have any Benched Pokémon, you switch 1 of them with your Active Pokémon.")):
         assert trainers.plan(trainer(f"Escape Rope {i}", "Item", text)), text     # its own id: plans cache by id
+    for my_bench, their_bench, mine, theirs in ((True, True, "Back", "Their Back"),
+                                                (False, True, "Front", "Their Back"),     # no Bench of mine: only theirs switches
+                                                (True, False, "Back", "Their Front")):    # no Bench of theirs: only mine switches
+        t, mt = escape_rope_table(my_bench, their_bench)
+        trainers.play(mt, 0, t.zone(0, "hand")[0])
+        assert [mt.name(x) for x in t.zone(0, "active") + t.zone(1, "active")] == [mine, theirs], (my_bench, their_bench)
     t, mt = escape_rope_table()
     trainers.play(mt, 0, t.zone(0, "hand")[0])
-    assert [mt.name(x) for x in t.zone(0, "active")] == ["Back"] and [mt.name(x) for x in t.zone(1, "active")] == ["Their Back"]
     logs = [s["log"] for s in t.steps]
     assert logs.index("B switches Their Front out for Their Back.") < logs.index("A switches Front with Back.")
-    t, mt = escape_rope_table(my_bench=False)
-    trainers.play(mt, 0, t.zone(0, "hand")[0])
-    assert [mt.name(x) for x in t.zone(0, "active")] == ["Front"] and [mt.name(x) for x in t.zone(1, "active")] == ["Their Back"]
+
+
+def test_escape_rope_is_greyed_when_neither_player_has_a_bench():
+    t, mt = escape_rope_table(my_bench=False, their_bench=False)
+    t.humans = {0}
+    rope = t.zone(0, "hand")[0]
+    assert {o["id"]: o for o in mt.turn_options(0, False, False)}[f"trainer:{rope.uid}"]["off"] == "Neither player has a Benched Pokémon"
 
 
 IRIDA = trainer("Irida", "Supporter", "Search your deck for a Water Pokémon and an Item card, reveal them, and put them into your hand. "
@@ -2301,15 +2352,33 @@ def test_irida_puts_a_water_pokemon_and_an_item_from_the_deck_into_the_hand():
                               "Search your deck for a Fighting Pokémon and an Item card, reveal them, and put them into your hand. Shuffle your deck afterward.")):
         assert trainers.plan(trainer(f"Two kinds {i}", "Supporter", text)), text     # its own id: plans cache by id
     splash = mon("Splash", types=("Water",))
-    for deck, got in (([splash, NEST, FIRE, FIRE], ["Nest Ball", "Splash"]), ([FIRE, NEST, FIRE], ["Nest Ball"])):
-        card = lambda r: Card(r["id"], r["name"], "pokemon")
-        t = Table(ZONES, [[card(EMBER), card(IRIDA), *map(card, deck)], [card(EMBER), card(FIRE)]], ["A", "B"], 1)
-        mt = Match(t, {r["id"]: r for r in (EMBER, IRIDA, FIRE, *deck)})
-        t.move(t.zone(0, "deck")[0], "active"); t.move(t.zone(0, "deck")[0], "hand"); t.move(t.zone(1, "deck")[0], "active")
-        t.turn = 3
+    for deck, got in (([splash, NEST, FIRE, FIRE], ["Nest Ball", "Splash"]),
+                      ([FIRE, NEST, FIRE], ["Nest Ball"])):     # no Water Pokémon in the deck: only the Item comes back
+        t, mt = irida_table(deck)
         assert trainers.plan(IRIDA) and trainers.worth(mt, 0, t.zone(0, "hand")[0]) > 0
         trainers.play(mt, 0, t.zone(0, "hand")[0])
         assert sorted(mt.name(x) for x in t.zone(0, "hand")) == got, got
+
+
+def irida_table(deck):
+    """Seat 0: Embling Active, Irida in hand, `deck` (raws) as the deck; seat 1: Embling Active."""
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(EMBER), card(IRIDA), *map(card, deck)], [card(EMBER), card(FIRE)]], ["A", "B"], 1)
+    t.move(t.zone(0, "deck")[0], "active"); t.move(t.zone(0, "deck")[0], "hand"); t.move(t.zone(1, "deck")[0], "active")
+    t.turn = 3
+    return t, Match(t, {r["id"]: r for r in (EMBER, IRIDA, FIRE, *deck)})
+
+
+def test_irida_with_neither_kind_in_the_deck_is_worth_nothing_to_the_ai_but_a_person_may_search():
+    t, mt = irida_table([FIRE, FIRE])
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) is None
+    t.humans = {0}
+    assert trainers.worth(mt, 0, t.zone(0, "hand")[0]) == 0.0
+
+
+def test_a_two_kind_search_naming_a_kind_not_read_is_not_played():
+    assert not trainers.plan(trainer("Two kinds unread", "Supporter", "Search your deck for a Team Aqua Pokémon and a Team Aqua Energy card, "
+                                     "reveal them, and put them into your hand. Then, shuffle your deck."))
 
 
 def test_lass_shows_both_hands_and_shuffles_every_trainer_back():
