@@ -293,6 +293,51 @@ def mover_plan(mt, p, m):
     return src, k, max(kos, key=lambda y: prize_value(mt.raw(y))) if kos else theirs[0]
 
 
+def their_mover_plan(mt, p, m):
+    """(from, how many, onto) for moving damage counters from 1 of the other side's Pokémon to another of theirs (Painful
+    Spoons): onto one it Knocks Out (most Prizes), else from their Bench onto their Active; None if nothing to move."""
+    from .battle import prize_value
+    theirs = mt.t.zone(1 - p, "active") + mt.t.zone(1 - p, "bench")
+    best = None
+    for src in (y for y in theirs if y.marks > 0):
+        k = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
+        if k * 10 > src.marks:
+            continue
+        for dst in (y for y in theirs if y is not src):
+            score = 3.0 * prize_value(mt.raw(dst)) if dst.marks + 10 * k >= mt.hp(dst) else 0.2 * k * (dst.zone == "active")
+            if best is None or score > best[3]:
+                best = (src, k, dst, score)
+    return best
+
+
+def their_mover_worth(mt, p, m, card):
+    pl = their_mover_plan(mt, p, m)
+    return pl[3] if pl and pl[3] > 0 else None
+
+
+def do_their_mover(mt, p, m, card):
+    t = mt.t
+    src, k, dst, _ = their_mover_plan(mt, p, m)
+    if p in t.humans:
+        theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+        src = pick_in_play(mt, p, [y for y in theirs if y.marks >= (10 if m.group(1) else 10 * int(m.group(2)))],
+                           "Choose your opponent's Pokémon to move damage counters from", "Move from", src)
+        most = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
+        k = most
+        if m.group(1) and most > 1:
+            c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
+                         [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": []} for i in range(most, 0, -1)])
+            k = int(c.split(":")[1])
+        c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
+                     [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid]} for y in theirs if y is not src])
+        dst = t.pieces[int(c.split(":")[1])]
+    with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
+        t.mark(src, src.marks - 10 * k)
+        t.mark(dst, dst.marks + 10 * k, source=src)
+    if dst.marks >= mt.hp(dst):
+        mt.knock_out(p, dst)
+
+
 def mover_worth(mt, p, m, card):
     from .battle import prize_value
     pl = mover_plan(mt, p, m)
@@ -1101,6 +1146,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (rf"This Pokémon has any \{{([{SYMBOLS}])\}} Energy attached\.", lambda mt, p, m, c: 0.0 if has_energy(mt, c, m.group(1)) else None,
      do_need_energy, False),                   # an Ability's "if this Pokémon has any {D} Energy attached"
     (r"Move up to (\d+) damage counters from 1 of your Pokémon to 1 of your opponent's Pokémon\.", mover_worth, do_mover, False),
+    (r"Move (up to )?(\d+) damage counters? from 1 of your opponent['’]s Pokémon to another of (?:their|his or her|your opponent['’]s) Pokémon\.",
+     their_mover_worth, do_their_mover, False),     # Painful Spoons (Radiant Alakazam swsh12-059, ptcg#69)
     (r"Put (\d+|a) damage counters? on this Pokémon\.", lambda mt, p, m, c: -num(m.group(1)) / 4 if self_damage_can(mt, p, m, c) else None,
      do_self_damage, False),                   # an Ability's "put N damage counters on this Pokémon. If you do, ..."
     *[(pat, lambda mt, p, m, c, test=test: 0.0 if test(mt, p, m, c) else None, do, False) for pat, test, _, do in CONDS],
@@ -1338,14 +1385,14 @@ def worth(mt, p, card, pl=None):
 CHOSEN_FOR_YOU = {}
 
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
-CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
+CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")), do_their_mover: lambda mt, p, m, card: their_mover_plan(mt, p, m) is not None,
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can, do_escape_rope: escape_rope_can, do_self_damage: self_damage_can,
        do_heal: lambda mt, p, m, card: bool(heal_damaged(mt, p, m, card)), do_heal_counters: lambda mt, p, m, card: bool(heal_damaged(mt, p, _Counters(m), card)), do_opp_energy: lambda mt, p, m, card: bool(opp_energy_cards(mt, p, m)), do_trade: lambda mt, p, m, card: len([x for x in mt.t.zone(p, 'hand') if x is not card]) >= int(m.group(1)), **{do: test for _, test, _, do in CONDS}, do_gust: gust_can, do_flip_gust: gust_can, do_generator: generator_can, do_last: last_can}
 
 
 # Why the rule stops it, shown on the greyed move
-CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
+CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters", do_their_mover: lambda m: "None of your opponent's Pokémon has damage counters", do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in", do_escape_rope: lambda m: "Neither player has a Benched Pokémon", do_gust: lambda m: "Your opponent has no Benched Pokémon", do_flip_gust: lambda m: "Your opponent has no Benched Pokémon",
            do_last: lambda m: "Only when it's the last card in your hand", do_self_damage: lambda m: "The damage counters would Knock it Out",
            do_heal_counters: lambda m: "None of your Pokémon has damage counters",

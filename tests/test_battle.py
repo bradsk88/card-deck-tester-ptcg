@@ -1556,6 +1556,33 @@ def test_adrena_brain_needs_darkness_energy_and_damage_then_moves_counters():
     assert a.marks == 0 and d.zone == "discard"     # 3 counters moved: 40 + 30 >= 60, Knocked Out
 
 
+SPOONS = {**mon("Radiant Alakazam", 130, types=("Psychic",)), "id": "t-ralakazam", "abilities": [{"type": "Ability", "name": "Painful Spoons",
+          "effect": "Once during your turn, you may move up to 2 damage counters from 1 of your opponent's Pokémon to another of their Pokémon."}]}
+
+
+def test_painful_spoons_moves_counters_between_their_pokemon():
+    """ptcg#69: Painful Spoons (Radiant Alakazam swsh12-059): greyed while none of their Pokémon has damage counters; the AI
+    moves up to 2 from one of theirs onto another it Knocks Out."""
+    big = mon("Big", 300)
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(SPOONS)] + [card(FIRE)] * 3, [card(big), card(SPROUT), card(SPROUT)]], ["A", "B"], 1)
+    a = t.zone(0, "deck")[0]
+    t.move(a, "active"); t.draw(0, 3, src="deck", dst="prizes")
+    d, s1, s2 = t.zone(1, "deck")
+    t.move(d, "active"); t.move(s1, "bench"); t.move(s2, "bench")
+    t.turn = 3
+    mt = Match(t, {r["id"]: r for r in (SPOONS, FIRE, big, SPROUT)})
+    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert opt["off"] == "None of your opponent's Pokémon has damage counters"
+    t.mark(d, 20); t.mark(s1, 40)
+    mt.use_abilities(0)
+    assert d.marks == 0 and s1.zone == "discard"     # 2 counters off Big: 40 + 20 >= 60, Knocked Out
+    t.humans, t.choices = {0}, ["n:1", f"onto:{s2.uid}"]     # a person: from Big (the only damaged one), 1 counter, onto the other Sprig
+    t.mark(d, 20)
+    trainers.use_ability(mt, 0, a, 0)
+    assert d.marks == 10 and s2.marks == 10
+
+
 def test_adrena_brain_asks_a_person_how_many_and_onto_which():
     from card_deck_tester.battle import Pending
     t, mt, a, d = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
