@@ -5,6 +5,7 @@ wrongly are fixed in `overrides.py`."""
 import json
 import re
 from pathlib import Path
+from types import MappingProxyType
 
 from card_deck_tester.model import (AllMust, Card, CardGroup, CardSort, CardRules, Condition, Cost, Limit, OpeningHand, Provides, Requirement,
                                     Route, Section, Selector, Tally, Want)
@@ -147,6 +148,24 @@ def energy_provides(raw):
     if re.search(r"\b(every|any) type\b", text):
         return set(SYMBOL_TYPE)
     return set(re.findall(r"\{([GRWLPFDMY])\}", text))
+
+
+# Ancient and Future are printed on the card, not in TCGdex's data: known here by species, on the printings from Paradox Rift
+# (sv04) on: the sets below and the SV promos from 050 (the earlier Koraidon, Miraidon and Great Tusk ex were printed without)
+PARADOX_SPECIES = MappingProxyType({
+    "Ancient": frozenset({"Great Tusk", "Scream Tail", "Brute Bonnet", "Flutter Mane", "Slither Wing", "Sandy Shocks", "Roaring Moon",
+                          "Koraidon", "Walking Wake", "Gouging Fire", "Raging Bolt"}),
+    "Future": frozenset({"Iron Treads", "Iron Bundle", "Iron Hands", "Iron Jugulis", "Iron Moth", "Iron Thorns", "Iron Valiant", "Miraidon",
+                         "Iron Leaves", "Iron Boulder", "Iron Crown"}),
+})
+PARADOX_SETS = frozenset({"sv04", "sv04.5", "sv05", "sv06", "sv06.5", "sv07", "sv08", "sv08.5", "sv09", "sv10", "sv10.5b", "sv10.5w"})
+
+
+def has_paradox_trait(raw, trait):
+    """Whether the Pokémon `raw` is printed with the Ancient or Future trait (see PARADOX_SPECIES)."""
+    set_id, _, number = (raw.get("id") or "").rpartition("-")
+    printed_with_traits = set_id in PARADOX_SETS or (set_id == "svp" and number.isdigit() and int(number) >= 50)
+    return printed_with_traits and re.sub(r" ex$", "", raw.get("name") or "") in PARADOX_SPECIES[trait]
 
 
 def image(raw, quality):

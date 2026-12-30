@@ -8,7 +8,7 @@ Not played yet: Trainers whose text has a piece not listed here."""
 
 import re
 
-from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides, is_basic_energy
+from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides, has_paradox_trait, is_basic_energy
 
 SYMBOLS = "".join(TYPE_SYMBOL.values())
 
@@ -85,25 +85,6 @@ def count(word):
 
 RULE_BOX = re.compile(r"(?:\bex|[ -](?:EX|GX|V|VMAX|VSTAR|V-UNION)|\bPrism Star|◇)$")
 REMINDER = re.compile(r"\s*\(Pokémon ex, [^)]*have Rule Boxes\.\)")
-
-# Ancient and Future are printed on the card, not in TCGdex's data: known here by species, on the printings from Paradox Rift
-# (sv04) on: the sets below and the SV promos from 050 (the earlier Koraidon, Miraidon and Great Tusk ex were printed without)
-PARADOX_SPECIES = {
-    "Ancient": {"Great Tusk", "Scream Tail", "Brute Bonnet", "Flutter Mane", "Slither Wing", "Sandy Shocks", "Roaring Moon", "Koraidon",
-                "Walking Wake", "Gouging Fire", "Raging Bolt"},
-    "Future": {"Iron Treads", "Iron Bundle", "Iron Hands", "Iron Jugulis", "Iron Moth", "Iron Thorns", "Iron Valiant", "Miraidon",
-               "Iron Leaves", "Iron Boulder", "Iron Crown"},
-}
-PARADOX_SETS = {"sv04", "sv04.5", "sv05", "sv06", "sv06.5", "sv07", "sv08", "sv08.5", "sv09", "sv10", "sv10.5b", "sv10.5w"}
-FIRST_PARADOX_PROMO = 50
-
-
-def has_paradox_trait(raw, trait):
-    """Whether the Pokémon `raw` is printed with the Ancient or Future trait (see PARADOX_SPECIES)."""
-    set_id, _, number = (raw.get("id") or "").rpartition("-")
-    printed_with_traits = set_id in PARADOX_SETS or (set_id == "svp" and number.isdigit() and int(number) >= FIRST_PARADOX_PROMO)
-    return printed_with_traits and re.sub(r" ex$", "", raw.get("name") or "") in PARADOX_SPECIES[trait]
-
 
 def kind_test(mt, kind):
     """A test for the cards a search names, e.g. 'Basic Energy cards', 'Evolution Pokémon'. None if not understood."""
@@ -530,15 +511,18 @@ def pokemon_test(mt, who):
     return None
 
 
+def hand_attach_to_kinds(m):
+    return [m.group("energy")] if m.group("energy") else [m.group("e1"), m.group("e2")]
+
+
 def hand_attach_to_known(m):
-    kinds = [m.group("energy")] if m.group("energy") else [m.group("e1"), m.group("e2")]
-    return all(kind_test(_ANY_MT, k) for k in kinds) and pokemon_test(_ANY_MT, m.group("who")) is not None
+    return all(kind_test(_ANY_MT, k) for k in hand_attach_to_kinds(m)) and pokemon_test(_ANY_MT, m.group("who")) is not None
 
 
 def hand_attach_to_options(mt, p, m):
     """(the Energy cards in `p`'s hand a HAND_ATTACH_TO match may attach, the Pokémon they may go onto)."""
     t = mt.t
-    tests = [kind_test(mt, k) for k in ([m.group("energy")] if m.group("energy") else [m.group("e1"), m.group("e2")])]
+    tests = [kind_test(mt, k) for k in hand_attach_to_kinds(m)]
     onto = pokemon_test(mt, m.group("who"))
     cards = [x for x in t.zone(p, "hand") if any(f(x) for f in tests)]
     targets = [x for x in (t.zone(p, "bench") if m.group("bench") else t.zone(p, "active") + t.zone(p, "bench")) if onto(x)]
@@ -556,8 +540,8 @@ def hand_attach_to_worth(mt, p, m, card):
     return min(len(cards), hand_attach_to_count(m)) * 1.0 if cards else (0.0 if p in mt.t.humans else None)
 
 
-def attach_target(mt, p, e, targets, prompt):
-    """The Pokémon of `targets` `p` attaches `e` to: a person picks, the AI the one nearest paying for its strongest attack."""
+def attach_target(mt, p, targets, prompt):
+    """The Pokémon of `targets` `p` attaches an Energy to: a person picks, the AI the one nearest paying for its strongest attack."""
     t = mt.t
     if p in t.humans and len(targets) > 1:
         c = t.choose(p, prompt, [{"id": f"onto:{x.uid}", "label": f"Attach to {mt.name(x)}", "short": "Attach here", "uids": [x.uid]}
@@ -566,23 +550,28 @@ def attach_target(mt, p, e, targets, prompt):
     return min(targets, key=lambda x: mt.best_attack_need(x)[0] or 99)
 
 
+def choose_hand_energy(mt, p, m, cards):
+    """The Energy cards of `cards` (in `p`'s hand) a HAND_ATTACH_TO match attaches: a person picks, the AI the first ones."""
+    prompt = "Choose an Energy card from your hand to attach"
+    one_of_each_type = m.group("e1") is not None
+    if not one_of_each_type:
+        n = hand_attach_to_count(m)
+        return choose_cards(mt, p, cards, n, prompt, ai=cards[:n], place="your hand")
+    first_kind = kind_test(mt, m.group("e1"))
+    ai = [x for x in (next((x for x in cards if first_kind(x)), None), next((x for x in cards if not first_kind(x)), None)) if x]
+    got = choose_cards(mt, p, cards, 1, prompt, ai=ai[:1], place="your hand")
+    other = [x for x in cards if got and first_kind(x) != first_kind(got[0])]
+    return got + (choose_cards(mt, p, other, 1, prompt, ai=ai[1:], place="your hand") if other else [])
+
+
 def do_hand_attach_to(mt, p, m, card):
     t = mt.t
     cards, targets = hand_attach_to_options(mt, p, m)
-    prompt = "Choose an Energy card from your hand to attach"
-    if m.group("e1"):                                  # at most 1 of each type
-        first_kind = kind_test(mt, m.group("e1"))
-        ai = [x for x in (next((x for x in cards if first_kind(x)), None), next((x for x in cards if not first_kind(x)), None)) if x]
-        got = choose_cards(mt, p, cards, 1, prompt, ai=ai[:1], place="your hand")
-        other = [x for x in cards if got and first_kind(x) != first_kind(got[0])]
-        got += choose_cards(mt, p, other, 1, prompt, ai=ai[1:], place="your hand") if other else []
-    else:
-        n = hand_attach_to_count(m)
-        got = choose_cards(mt, p, cards, n, prompt, ai=cards[:n], place="your hand")
+    got = choose_hand_energy(mt, p, m, cards)
     if not got or not targets:
         return
-    same = m.group("one") and attach_target(mt, p, got[0], targets, f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to")
-    onto = [(e, same or attach_target(mt, p, e, targets, f"Choose the Pokémon to attach {mt.name(e)} to")) for e in got]
+    same = m.group("one") and attach_target(mt, p, targets, f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to")
+    onto = [(e, same or attach_target(mt, p, targets, f"Choose the Pokémon to attach {mt.name(e)} to")) for e in got]
     with t.step(f"{t.names[p]} attaches {', '.join(f'{mt.name(e)} to {mt.name(pk)}' for e, pk in onto)} from their hand.", p):
         for e, pk in onto:
             t.attach(e, pk)
@@ -628,7 +617,8 @@ def look_for_worth(mt, p, m, card):
 def do_look_for(mt, p, m, card):
     t, test = mt.t, kind_test(mt, m.group(3))
     top = t.zone(p, "deck")[:int(m.group(1))]
-    got = choose_cards(mt, p, [x for x in top if test(x)], look_for_count(m, top), f"Choose a card from the top {len(top)} of your deck to put into your hand",
+    found = [x for x in top if test(x)]
+    got = choose_cards(mt, p, found, look_for_count(m, top), f"Choose a card from the top {len(top)} of your deck to put into your hand",
                        among=top, kind=m.group(3), place=f"the top {mt.plural(len(top), 'card')} of your deck")
     to_bottom = m.group(0).endswith("on the bottom of your deck.")
     with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and takes {', '.join(mt.name(x) for x in got) or 'nothing'}; "
@@ -1211,13 +1201,22 @@ def plan(raw):
                 else:
                     out = None
                     break
-        if out and raw.get("trainerType") != "Tool" and any(
-                eff[2] in (do_hand, do_bench, do_attach_self, do_look_for) and kind_test(_ANY_MT, m.group(3)) is None
-                or eff[2] is do_ability_cost and kind_test(_ANY_MT, m.group(2)) is None
-                or eff[2] is do_hand_attach_to and not hand_attach_to_known(m) for eff, m in out):
-            out = None                                    # a search for a kind this app can't read yet
+        if out and raw.get("trainerType") != "Tool" and any(reads_unknown_kind(eff, m) for eff, m in out):
+            out = None
         _plans[key] = out or None
     return _plans[key]
+
+
+def reads_unknown_kind(eff, m):
+    """Whether the effect `eff` (matched as `m`) names a kind of card this app can't read yet: what a search finds, an
+    Ability's cost, or the Energy and Pokémon a HAND_ATTACH_TO attaches."""
+    if eff[2] in (do_hand, do_bench, do_attach_self, do_look_for):
+        return kind_test(_ANY_MT, m.group(3)) is None
+    if eff[2] is do_ability_cost:
+        return kind_test(_ANY_MT, m.group(2)) is None
+    if eff[2] is do_hand_attach_to:
+        return not hand_attach_to_known(m)
+    return False
 
 
 ONCE = re.compile(r"(You must discard .+? in order to use this Ability\. )?Once during your turn(?: \(before your attack\))?, "

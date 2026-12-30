@@ -324,8 +324,9 @@ def hand_card_word(m):
     return (re.sub(r"\s*\bcards?$", "", m.group("kind")) + " card").strip()
 
 
-TRAITS = {"Ancient", "Future", "Team Plasma", "Prism Star", "Rapid Strike", "Single Strike", "Fusion Strike",
-          "Ultra Beast", "Ultra Beasts"}     # printed on the card, not in TCGdex's data: not counted
+# trait words printed on the card, never card names (Ancient and Future are counted by rules.has_paradox_trait)
+TRAITS = frozenset({"Ancient", "Future", "Team Plasma", "Prism Star", "Rapid Strike", "Single Strike", "Fusion Strike",
+                    "Ultra Beast", "Ultra Beasts"})
 
 
 def discard_kind(kind):
@@ -837,7 +838,7 @@ class Match:
             base = base + per if m.group(2) else per
         if (m := PER_IN_PLAY.search(text)) and (test := discard_kind(m.group("kind"))) not in (None, "type"):
             side = 1 - a.owner if m.group(4) else a.owner
-            per = int(m.group(2)) * sum(1 for z in ("active", "bench") for x in self.t.zone(side, z) if test(self, x))
+            per = int(m.group(2)) * self.in_play_count(side, test)
             base = base + per if m.group(1) or m.group(3) else per
         if m := REVEAL_COUNT.search(text):
             per = int(m.group(2)) * self.reveal_count(a.owner, m)
@@ -894,6 +895,10 @@ class Match:
         test = discard_kind(m.group("kind"))
         return [x for x in self.t.zone(p, "hand") if test not in (None, "type") and test(self, x)]
 
+    def in_play_count(self, p, test):
+        """How many of `p`'s Pokémon in the Active Spot and on the Bench pass `test` (PER_IN_PLAY)."""
+        return sum(1 for z in ("active", "bench") for x in self.t.zone(p, z) if test(self, x))
+
     def reveal_count(self, p, m):
         """What a REVEAL_COUNT match counts: the cards revealed (the person's picks this attack, else all it may reveal),
         or their different types."""
@@ -924,25 +929,25 @@ class Match:
         return n, test and [x for x in self.t.zone(p, "hand") if test(x)]
 
     def pay_hand_cost(self, a, atk):
-        """`a`'s attack's cost of cards from the hand (HAND_COST): a person picks them, the AI those it needs least."""
+        """`a`'s attack's cost of cards from the hand (HAND_COST): a person picks them, the AI those it needs least.
+        Whether any were discarded, for "If you do, your opponent discards ..." (THEY_DISCARD)."""
         t, p = self.t, a.owner
         if not (m := HAND_COST.search(atk.get("effect") or "")):
-            return
+            return False
         n, cards = self.hand_cost(p, m)
         if not cards:
-            return
+            return False
         n = min(n, len(cards))
         got = trainers.choose_cards(self, p, cards, n, f"Choose {'a' if n == 1 else n} {hand_card_word(m)}{'' if n == 1 else 's'} to discard for {atk.get('name')}",
                                     ai=sorted(cards, key=lambda x: trainers.need(self, p, x))[:n], exact=True)
         with t.step(f"{t.names[p]} discards {', '.join(self.name(x) for x in got)} from their hand.", p):
             for x in got:
                 t.move(x, "discard")
-        if got:
-            a.state["hand_paid"] = t.turn                # for "If you do, your opponent discards ..." (THEY_DISCARD)
         if got and (k := m.group("draw")):
             k = trainers.count(k) if k == "a" else int(k)
             with t.step(f"{t.names[p]} draws {self.plural(k, 'card')}.", p):
                 t.draw(p, k)
+        return bool(got)
 
     def kind_of(self, kind):
         """A test for a card kind an attack counts: Trainer, Supporter or Energy."""
@@ -1335,10 +1340,10 @@ class Match:
             worth += 15 * (0.5 if m.group(1) else 1)
         if (m := PILFER.search(text)) and hand:
             worth += 10 * (0.5 if m.group(1) else 1)
-        if (m := DISCARD_THEIRS.search(text)) and self.their_energy_pool(d, m):
+        if (m := DISCARD_THEIRS.search(text)) and self.their_energy_cards(d, m):
             worth += 15 * (0.5 if m.group(1) else 1)
         if (m := THEY_DISCARD.search(text)) and hand:
-            worth += 10 * min(hand, 1 if m.group(2) == "a" else int(m.group(2)))
+            worth += 10 * min(hand, trainers.count(m.group(2)))
         if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
             worth += 12 * (hand - int(m.group(1) or m.group(2)))
         if m := HEAL_SELF.search(text):
@@ -1388,7 +1393,7 @@ class Match:
             return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
             spot = t.reveal(a, atk.get("name", ""))
-            self.pay_hand_cost(a, atk)                  # first: "Discard a Basic {G} Energy card from your hand. If you can't, ..."
+            hand_paid = self.pay_hand_cost(a, atk)      # first: "Discard a Basic {G} Energy card from your hand. If you can't, ..."
             self.reveal_for(a, atk)                     # "Reveal any number of ... from your hand": counted by its damage
             if g := GUST_ATTACK.search(atk.get("effect") or ""):
                 if t.zone(o, "bench"):
@@ -1417,7 +1422,7 @@ class Match:
             if heads is False:                          # tails: nor its effects or costs
                 return False
             self.after_effects(a, atk, coin[0] if coin else None)
-            if self.effects(a, d, atk, heads):
+            if self.effects(a, d, atk, heads, hand_paid):
                 return True
         if d.marks >= self.hp(d) and self.knock_out(p, d):
             return True
@@ -1446,10 +1451,11 @@ class Match:
         t = self.t
         return [y for y in (t.zone(a.owner, "bench") if m.group(4) else t.zone(a.owner, "active") + t.zone(a.owner, "bench")) if y.marks]
 
-    def effects(self, a, d, atk, heads=None):
+    def effects(self, a, d, atk, heads=None, hand_paid=False):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
         already flipped for "If tails, this attack does nothing", which a later "If heads," with no coin of its own
-        reads. -> True if the game ended (a Benched Pokémon Knocked Out for the last Prize card)."""
+        reads; `hand_paid`: its HAND_COST was paid (pay_hand_cost). -> True if the game ended (a Benched Pokémon
+        Knocked Out for the last Prize card)."""
         t, text = self.t, atk.get("effect") or ""
         won = lambda m: heads if heads is not None and not m.group(0).startswith("Flip") else t.flip(atk.get("name", ""))
         if m := SELF_DAMAGE.search(text):
@@ -1533,38 +1539,49 @@ class Match:
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
-        if (m := THEY_DISCARD.search(text)) and (hand := t.zone(d.owner, "hand")) and (not m.group("if_you_do") or a.state.get("hand_paid") == t.turn):
-            n = min(trainers.count(m.group(2)) if m.group(2) == "a" else int(m.group(2)), len(hand))
-            got = trainers.choose_cards(self, d.owner, hand, n, f"Choose {'a card' if n == 1 else f'{n} cards'} to discard from your hand",
-                                        ai=sorted(hand, key=lambda x: trainers.need(self, d.owner, x))[:n], exact=True)
-            self.take_from_hand(d.owner, got, "discard")
+        if (m := THEY_DISCARD.search(text)) and t.zone(d.owner, "hand") and (not m.group("if_you_do") or hand_paid):
+            self.opponent_discards_from_hand(d.owner, m)
         if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench"):
-            person_chooses = m.group("may") and a.owner in t.humans
-            if not person_chooses or t.choose(a.owner, f"{atk.get('name')}: have {t.names[d.owner]} switch {self.name(d)} out?", [
-                    {"id": "switch", "label": "Switch", "uids": [d.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]) == "switch":
-                trainers.do_switch_out(self, a.owner, m, None)
+            self.switch_out_defender(a, d, atk, m)
 
-    def their_energy_pool(self, d, m):
+    def opponent_discards_from_hand(self, o, m):
+        """THEY_DISCARD: `o` discards the cards of their pick from their hand (the AI: the ones it needs least)."""
+        hand = self.t.zone(o, "hand")
+        n = min(trainers.count(m.group(2)), len(hand))
+        got = trainers.choose_cards(self, o, hand, n, f"Choose {'a card' if n == 1 else f'{n} cards'} to discard from your hand",
+                                    ai=sorted(hand, key=lambda x: trainers.need(self, o, x))[:n], exact=True)
+        self.take_from_hand(o, got, "discard")
+
+    def switch_out_defender(self, a, d, atk, m):
+        """SWITCH_OUT: the opponent switches their Active `d` with 1 of their Benched Pokémon, their pick; for "You may have",
+        a person attacking with `a` says whether to first (the AI always does)."""
+        t = self.t
+        if m.group("may") and a.owner in t.humans and t.choose(a.owner, f"{atk.get('name')}: have {t.names[d.owner]} switch {self.name(d)} out?", [
+                {"id": "switch", "label": "Switch", "uids": [d.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]) != "switch":
+            return
+        trainers.do_switch_out(self, a.owner, m, None)
+
+    def their_energy_cards(self, d, m):
         """The Energy on the opponent's Active `d` a DISCARD_THEIRS match may discard."""
         return [x for x in d.attached if self.raw(x).get("category") == "Energy" and not (m.group("special") and is_basic_energy(self.raw(x)))]
 
     def discard_their_energy(self, p, d, m):
         """DISCARD_THEIRS: `p`'s side discards an Energy from the opponent's Active `d`: a person picks, the AI takes a
         Special Energy first, else the one that leaves `d` the fewest attacks it can pay for ("a random": at random)."""
-        t, pool = self.t, self.their_energy_pool(d, m)
-        if not pool:
+        t, cards = self.t, self.their_energy_cards(d, m)
+        if not cards:
             return
         def attacks_left(x):
             rest = [energy_provides(self.raw(e)) for e in d.attached if self.raw(e).get("category") == "Energy" and e is not x]
             return sum(can_pay(atk.get("cost") or [], rest) for atk in self.attacks(d) if atk)
         if m.group("random"):
-            got = t.rng.choice(pool)
+            got = t.rng.choice(cards)
         else:
-            ai = min(pool, key=lambda x: (is_basic_energy(self.raw(x)), attacks_left(x)))
-            many = len({self.name(x) for x in pool}) > 1
-            got = trainers.choose_cards(self, p, pool, 1, f"Choose an Energy to discard from {self.name(d)}", ai=[ai], exact=True)[0] if many else ai
+            ai = min(cards, key=lambda x: (is_basic_energy(self.raw(x)), attacks_left(x)))
+            many = len({self.name(x) for x in cards}) > 1
+            got = trainers.choose_cards(self, p, cards, 1, f"Choose an Energy to discard from {self.name(d)}", ai=[ai], exact=True)[0] if many else ai
         with t.step(f"{t.names[p]} discards {self.name(got)} from {self.name(d)}.", p):
             t.move(got, "discard")
 

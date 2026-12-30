@@ -2552,46 +2552,71 @@ def test_shred_ignores_damage_cuts_and_guards_on_the_defender_but_not_weakness()
 
 def test_primordial_beatdown_counts_your_ancient_pokemon_in_play():
     """Primordial Beatdown (Koraidon sv05-119, ptcg#57): 30 for each of your Ancient Pokémon in play, the Active one too;
-    Ancient is printed from Paradox Rift on (sv01's Great Tusk ex wasn't), and the other in-play counts read the same way."""
+    Ancient is printed from Paradox Rift on (sv01's Great Tusk ex wasn't) and on the SV promos from 050."""
     beatdown = {"name": "Primordial Beatdown", "damage": "30×", "effect": "This attack does 30 damage for each of your Ancient Pokémon in play."}
     kora = {**mon("Koraidon"), "id": "sv05-119", "attacks": [beatdown]}
     tusk = {**mon("Great Tusk"), "id": "sv05-097"}
     old_tusk = {**mon("Great Tusk ex"), "id": "sv01-123"}
     promo_wake = {**mon("Walking Wake ex"), "id": "svp-066"}
-    t, mt, a, d = table_with(kora, mon("Big", 300), deck=[tusk, old_tusk, promo_wake, mon("Embling")])
+    promo_before_traits = {**mon("Roaring Moon"), "id": "svp-049"}
+    first_promo_with_traits = {**mon("Scream Tail"), "id": "svp-050"}
+    t, mt, a, d = table_with(kora, mon("Big", 300), deck=[tusk, old_tusk, promo_wake, promo_before_traits, first_promo_with_traits])
     for x in list(t.zone(0, "deck")):
         t.move(x, "bench")
     assert effect_played(beatdown)
-    assert mt.damage(a, d, beatdown, 0, lambda: False) == 90       # Koraidon, Great Tusk and Walking Wake ex
-    rocket = {"damage": "20×", "effect": "This attack does 20 damage for each of your Team Rocket's Pokémon in play."}
+    assert mt.damage(a, d, beatdown, 0, lambda: False) == 120      # Koraidon, Great Tusk, Walking Wake ex and Scream Tail
     plus = {"damage": "10+", "effect": "Does 10 damage plus 10 more damage for each of your Pokémon in play."}
-    assert effect_played(rocket) and effect_played(plus) and mt.damage(a, d, plus, 0, lambda: False) == 60
+    assert effect_played(plus) and mt.damage(a, d, plus, 0, lambda: False) == 70
+
+
+def test_in_play_counts_read_each_kind_and_side_the_same_way():
+    """The other in-play counts (64 attacks): a name prefix, a Stage, a Basic trait, the opponent's side, a name in <em>."""
+    rocket, stage2, maushold = mon("Team Rocket's Porygon"), mon("Blazer", stage="Stage2"), mon("Maushold")
+    basic_future, future_stage1 = {**mon("Iron Hands"), "id": "sv04-070"}, {**mon("Iron Moth", stage="Stage1"), "id": "sv04-091"}
+    t, mt, a, d = table_with(mon("Attacker"), mon("Big", 300), deck=[rocket, stage2, maushold, basic_future, future_stage1])
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "bench")
+    for kind, damage in (("Team Rocket's Pokémon", 20), ("Stage 2 Pokémon", 20), ("Basic Future Pokémon", 20),
+                         ("Future Pokémon", 40), ("opponent's Pokémon", 20),    # their side: Big alone
+                         ("<em>Maushold</em>", 20)):
+        atk = {"damage": "20×", "effect": f"This attack does 20 damage for each of your {kind} in play."}
+        assert effect_played(atk) and mt.damage(a, d, atk, 0, lambda: False) == damage, kind
+
+
+def test_in_play_counts_of_traits_tcgdex_lacks_are_not_played():
     for kinds in ("Ultra Beasts", "Pokémon-GX and Pokémon-EX", "Rapid Strike Pokémon"):
         assert not effect_played({"effect": f"This attack does 20 damage for each of your {kinds} in play."}), kinds
 
 
 def test_roar_has_the_opponent_switch_their_active_pokemon_after_the_damage():
     """Roar (Growlithe me06-018, ptcg#58) and its siblings: the opponent picks their new Active Pokémon (you, when it's you);
-    "You may have your opponent switch" lets the attacker's side say no."""
+    "You may have your opponent switch" lets a person attacking say no (the AI always switches)."""
     from card_deck_tester.battle import Pending
     roar = ("Switch out your opponent's Active Pokémon to the Bench. <em>(Your opponent chooses the new Active Pokémon.)</em>")
     t, mt, a, d, s1, s2 = snipe_table(roar)
     assert effect_played({"effect": roar})
-    mt.strike(0, mt.attacks(a)[0])
-    assert d.zone == "bench" and t.zone(1, "active")[0] in (s1, s2)
+    mt.strike(0, {**mt.attacks(a)[0], "damage": "30"})
+    assert d.zone == "bench" and d.marks == 30 and t.zone(1, "active")[0] in (s1, s2)
     t, mt, a, d, s1, s2 = snipe_table("Your opponent switches the Defending Pokémon with 1 of his or her Benched Pokémon.")
     t.humans, t.choices = {1}, []
     with pytest.raises(Pending):
         mt.strike(0, mt.attacks(a)[0])
     assert t.pending["prompt"] == "Choose your new Active Pokémon"
-    t, mt, a, d, s1, s2 = snipe_table("You may have your opponent switch their Active Pokémon with 1 of their Benched Pokémon.")
-    t.humans, t.choices = {0}, ["skip"]
-    mt.strike(0, mt.attacks(a)[0])
-    assert d.zone == "active"
+    may = "You may have your opponent switch their Active Pokémon with 1 of their Benched Pokémon."
+    for humans, choices, zone in (({0}, ["skip"], "active"), ({0}, ["switch"], "bench"), (set(), [], "bench")):     # the AI: always
+        t, mt, a, d, s1, s2 = snipe_table(may)
+        t.humans, t.choices = humans, choices
+        mt.strike(0, mt.attacks(a)[0])
+        assert d.zone == zone, (humans, choices)
+
+
+JET = {"id": "Jet Energy", "name": "Jet Energy", "category": "Energy", "energyType": "Special",
+       "effect": "As long as this card is attached to a Pokémon, it provides {C} Energy."}
 
 
 def their_energy_table(text, theirs):
-    """Heatmor (Fire Energy attached) against Big (300 HP) with the Energy in `theirs` attached and a Fire-only attack."""
+    """Heatmor (Fire Energy attached, Fire-cost Destructive Flame `text`) against Big (300 HP, Water-cost Slam) with the
+    Energy in `theirs` attached."""
     heat = mon("Heatmor", attacks=[("Destructive Flame", ["Fire"], "30", text)])
     big = {**mon("Big", 300), "attacks": [{"name": "Slam", "cost": ["Water"], "damage": "50"}]}
     raws = {r["id"]: r for r in (heat, big, FIRE, *theirs)}
@@ -2608,26 +2633,26 @@ def their_energy_table(text, theirs):
 
 def test_destructive_flame_discards_an_energy_from_the_defending_pokemon():
     """Destructive Flame (Heatmor me06-024, ptcg#59): on heads, an Energy off the opponent's Active, the attacker's pick (the
-    AI takes the one that pays their attacks); "a Special Energy" only takes Special ones."""
+    AI takes the one that pays their attacks); "a Special Energy" only takes Special ones, "a random" any."""
     from card_deck_tester.battle import Pending
     flame = "Flip a coin. If heads, discard an Energy from your opponent's Active Pokémon."
-    t, mt, a, d = their_energy_table(flame, [energy("Water"), energy("Grass")])
-    assert effect_played(mt.attacks(a)[0])
-    t.flip = lambda *_a, **_k: True
-    mt.effects(a, d, mt.attacks(a)[0])
-    assert [mt.name(x) for x in d.attached] == ["Grass Energy"] and [mt.name(x) for x in a.attached] == ["Fire Energy"]
+    special = "Discard a Special Energy from your opponent's Active Pokémon."
+    for text, theirs, heads, left in (
+            (flame, [energy("Water"), energy("Grass")], True, ["Grass Energy"]),     # Water pays their Slam
+            (flame, [energy("Water"), energy("Grass")], False, ["Grass Energy", "Water Energy"]),     # tails: nothing
+            (special, [energy("Water")], True, ["Water Energy"]),                     # a basic Energy: not Special
+            (special, [energy("Water"), JET], True, ["Water Energy"]),
+            ("Discard a random Energy from your opponent's Active Pokémon.", [energy("Water")] * 2, True, ["Water Energy"])):
+        t, mt, a, d = their_energy_table(text, theirs)
+        assert effect_played(mt.attacks(a)[0])
+        t.flip = lambda *_a, heads=heads, **_k: heads
+        mt.effects(a, d, mt.attacks(a)[0])
+        assert sorted(mt.name(x) for x in d.attached) == left and [mt.name(x) for x in a.attached] == ["Fire Energy"], (text, heads)
     t, mt, a, d = their_energy_table(flame, [energy("Water"), energy("Grass")])
     t.humans, t.choices, t.flip = {0}, [], lambda *_a, **_k: True
     with pytest.raises(Pending):
         mt.effects(a, d, mt.attacks(a)[0])
     assert t.pending["prompt"] == "Choose an Energy to discard from Big"
-    t, mt, a, d = their_energy_table(flame, [energy("Water")])
-    t.flip = lambda *_a, **_k: False
-    mt.effects(a, d, mt.attacks(a)[0])
-    assert len(d.attached) == 1
-    t, mt, a, d = their_energy_table("Discard a Special Energy from your opponent's Active Pokémon.", [energy("Water")])
-    mt.effects(a, d, mt.attacks(a)[0])
-    assert len(d.attached) == 1                                  # a basic Energy: not Special
 
 
 def hand_discard_table(text, mine, theirs):
@@ -2651,7 +2676,8 @@ def test_hacking_has_the_opponent_discard_only_once_you_did():
     (the AI the one it needs least); with no card in your hand, they keep theirs."""
     from card_deck_tester.battle import Pending
     hacking = "Discard a card from your hand. If you do, your opponent discards a card from their hand."
-    for mine, theirs_left in ((1, 1), (0, 2)):
+    for mine, theirs_left in ((1, 1),          # you paid: they discard 1 of their 2
+                              (0, 2)):         # nothing to pay with: they keep both
         t, mt, a, d = hand_discard_table(hacking, mine, 2)
         assert effect_played(mt.attacks(a)[0])
         mt.strike(0, mt.attacks(a)[0])
@@ -2709,3 +2735,28 @@ def test_buddy_boost_attaches_one_of_each_type_to_electivire_and_magmortar():
     sense = trainer("Sense W", "Item", "Attach a Basic {P} Energy card from your hand to 1 of your Benched Pokémon.")
     therapy = trainer("Therapy W", "Item", "Attach a Therapeutic Energy card from your hand to 1 of your Pokémon.")
     assert trainers.plan(sense) and not trainers.plan(therapy)
+
+
+def test_look_for_takes_as_many_as_its_wording_and_shuffles_the_rest_back():
+    """Great Ball, Pokégear 3.0 and the other LOOK_FOR wordings: "a" takes 1, "up to 2" 2, "any number of" all found; "Shuffle
+    the other cards back into your deck" puts them back in the deck."""
+    for word, took in (("a", 1), ("up to 2", 2), ("any number of", 3)):
+        ball = trainer(f"Ball {word}", "Item", f"Look at the top 6 cards of your deck. You may reveal {word} Pokémon you find there "
+                       "and put them into your hand. Shuffle the other cards back into your deck.")
+        t, mt = trainer_table([ball, EMBER, EMBER, EMBER], deck=3)
+        for x in [x for x in t.zone(0, "hand") if mt.name(x) == "Embling"]:
+            t.move(x, "deck")
+        assert trainers.plan(ball), word
+        trainers.play(mt, 0, t.zone(0, "hand")[0])
+        assert [mt.name(x) for x in t.zone(0, "hand")] == ["Embling"] * took, word
+        assert sorted(mt.name(x) for x in t.zone(0, "deck")) == ["Embling"] * (3 - took) + ["Fire Energy"] * 3, word
+
+
+def test_clairvoyant_sense_attaches_only_to_a_benched_pokemon():
+    """Clairvoyant Sense's "to 1 of your Benched Pokémon": the Active Pokémon is no target."""
+    sense = trainer("Sense Bench W", "Item", "Attach a Basic {P} Energy card from your hand to 1 of your Benched Pokémon.")
+    t, mt = trainer_table([sense, energy("Psychic"), EMBER])
+    benched = next(x for x in t.zone(0, "hand") if mt.name(x) == "Embling")
+    t.move(benched, "bench")
+    trainers.play(mt, 0, t.zone(0, "hand")[0])
+    assert [mt.name(e) for e in benched.attached] == ["Psychic Energy"] and not t.zone(0, "active")[0].attached
