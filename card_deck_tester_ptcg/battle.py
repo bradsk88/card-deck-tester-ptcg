@@ -104,6 +104,14 @@ PILFER = re.compile(FLIP_IF + r"(?:[Cc]hoose (a|\d+) random cards? from your opp
                     rf"cards) and shuffles (?:it|them) into {THEIR} deck|[Cc]hoose (a|\d+) cards? from your opponent's hand without "
                     rf"looking\. Look at (?:the|that) cards? you chose, then have your opponent shuffle (?:that card|those cards) into "
                     rf"{THEIR} deck)\.")
+# Roar (Growlithe me06-018, ptcg#58) and its siblings (~160 attacks: Wing Flick, Kick Away, Whirlwind): after the damage the
+# opponent switches their Active Pokémon with 1 of their Benched Pokémon, their own pick (trainers.do_switch_out); group 1 the coin,
+# "may" the attacker's side chooses whether to (the AI always does)
+SWITCH_OUT = re.compile(FLIP_IF + rf"(?:[Ss]witch out your opponent's Active Pokémon to the Bench\.(?: (?:<em>)?\(Your opponent chooses the new "
+                        rf"Active Pokémon\.\)(?:</em>)?)?|(?:Then, y|[Yy])our opponent switches (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
+                        rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?|"
+                        rf"(?P<may>You may have your opponent switch) (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
+                        rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?)")
 # random cards discarded until the opponent has N in hand: group 1 the N
 HAND_DOWN_TO = re.compile(rf"(?:^|(?<=\. ))(?:Discard random cards from your opponent's hand until they have (\d+) cards in their hand|If your "
                           rf"opponent has \d+ or more cards in {THEIR} hand, discard a number of cards without looking until your "
@@ -354,7 +362,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -1512,6 +1520,11 @@ class Match:
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
+        if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench"):
+            person_chooses = m.group("may") and a.owner in t.humans
+            if not person_chooses or t.choose(a.owner, f"{atk.get('name')}: have {t.names[d.owner]} switch {self.name(d)} out?", [
+                    {"id": "switch", "label": "Switch", "uids": [d.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]) == "switch":
+                trainers.do_switch_out(self, a.owner, m, None)
 
     def snipe_plan(self, a, text, ask=False):
         """[(the other side's Benched Pokémon, damage to it)] for SNIPE / BENCH_COUNTERS in `text`: all of them for

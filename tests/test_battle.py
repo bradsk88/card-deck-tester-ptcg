@@ -2568,3 +2568,23 @@ def test_primordial_beatdown_counts_your_ancient_pokemon_in_play():
     assert effect_played(rocket) and effect_played(plus) and mt.damage(a, d, plus, 0, lambda: False) == 60
     for kinds in ("Ultra Beasts", "Pokémon-GX and Pokémon-EX", "Rapid Strike Pokémon"):
         assert not effect_played({"effect": f"This attack does 20 damage for each of your {kinds} in play."}), kinds
+
+
+def test_roar_has_the_opponent_switch_their_active_pokemon_after_the_damage():
+    """Roar (Growlithe me06-018, ptcg#58) and its siblings: the opponent picks their new Active Pokémon (you, when it's you);
+    "You may have your opponent switch" lets the attacker's side say no."""
+    from card_deck_tester.battle import Pending
+    roar = ("Switch out your opponent's Active Pokémon to the Bench. <em>(Your opponent chooses the new Active Pokémon.)</em>")
+    t, mt, a, d, s1, s2 = snipe_table(roar)
+    assert effect_played({"effect": roar})
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.zone == "bench" and t.zone(1, "active")[0] in (s1, s2)
+    t, mt, a, d, s1, s2 = snipe_table("Your opponent switches the Defending Pokémon with 1 of his or her Benched Pokémon.")
+    t.humans, t.choices = {1}, []
+    with pytest.raises(Pending):
+        mt.strike(0, mt.attacks(a)[0])
+    assert t.pending["prompt"] == "Choose your new Active Pokémon"
+    t, mt, a, d, s1, s2 = snipe_table("You may have your opponent switch their Active Pokémon with 1 of their Benched Pokémon.")
+    t.humans, t.choices = {0}, ["skip"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.zone == "active"
