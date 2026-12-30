@@ -2762,13 +2762,14 @@ def test_clairvoyant_sense_attaches_only_to_a_benched_pokemon():
     assert [mt.name(e) for e in benched.attached] == ["Psychic Energy"] and not t.zone(0, "active")[0].attached
 
 
-def test_basic_owner_kinds_still_read_before_owner_kinds():
-    """"Basic Lillie's Pokémon" is Lillie's Basic Pokémon, not Pokémon named "Basic Lillie's ..." (the "X's Pokémon" kind of
-    ptcg#57 came first and broke it); "Team Rocket's Pokémon" takes every stage."""
+def test_basic_owner_kind_takes_only_that_owners_basics_and_owner_kind_takes_every_stage():
+    """"Basic Lillie's Pokémon" means Lillie's Basic Pokémon, not Pokémon whose name starts "Basic Lillie's"; "Lillie's
+    Pokémon" takes every stage of Lillie's Pokémon and no one else's."""
     t, mt, a, d = table_with(mon("Lillie's Clefairy"), mon("Big", 300), deck=[mon("Lillie's Clefable", 90, "Stage1", "Lillie's Clefairy")])
     clefable, = t.zone(0, "deck")
-    assert trainers.kind_test(mt, "Basic Lillie's Pokémon")(a) and not trainers.kind_test(mt, "Basic Lillie's Pokémon")(clefable)
-    assert trainers.kind_test(mt, "Lillie's Pokémon")(clefable)
+    basic_lillies, lillies = trainers.kind_test(mt, "Basic Lillie's Pokémon"), trainers.kind_test(mt, "Lillie's Pokémon")
+    assert basic_lillies(a) and not basic_lillies(clefable) and not basic_lillies(d)
+    assert lillies(a) and lillies(clefable) and not lillies(d)
 
 
 def test_buddy_boost_puts_each_energy_where_it_pays_an_attack():
@@ -2783,3 +2784,13 @@ def test_buddy_boost_puts_each_energy_where_it_pays_an_attack():
     trainers.use_ability(mt, 0, a, 0)
     on = {mt.name(x): [mt.name(e) for e in x.attached] for x in t.zone(0, "active") + t.zone(0, "bench")}
     assert on == {"Magmortar": ["Fire Energy"], "Electivire": ["Lightning Energy"]}
+
+
+def test_ai_attaches_an_energy_to_the_pokemon_whose_colorless_cost_it_pays():
+    """A Lightning Energy pays a Colorless cost but not a Fire one, so the AI puts it on the Colorless attacker."""
+    fire_cost = mon("Magmar", attacks=[("Flare", ["Fire", "Fire"], "60", None)])
+    colorless_cost = mon("Snorlax", types=("Colorless",), attacks=[("Body Slam", ["Colorless", "Colorless"], "60", None)])
+    t, mt, a, d = table_with(fire_cost, mon("Big", 300), deck=[colorless_cost, energy("Lightning")])
+    snorlax, lightning = t.zone(0, "deck")
+    t.move(snorlax, "bench")
+    assert trainers.attach_target(mt, 0, lightning, [a, snorlax], "Choose") is snorlax

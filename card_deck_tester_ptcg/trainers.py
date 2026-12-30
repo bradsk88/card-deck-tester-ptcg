@@ -112,7 +112,8 @@ def kind_test(mt, kind):
         return lambda x: mt.is_pokemon(x) and mt.raw(x).get("stage") == f"Stage{m.group(1)}"
     if m := re.fullmatch(r"Basic (.+'s) Pokémon", kind):
         return lambda x: mt.is_basic(x) and mt.name(x).startswith(m.group(1) + " ")
-    if m := re.fullmatch(r"([A-Z][\w.]*(?: [A-Z][\w.]*)*'s) Pokémon", kind):    # "Team Rocket's Pokémon" (Rocket Rush); after "Basic X's"
+    # After "Basic X's Pokémon": this pattern also matches "Basic Lillie's Pokémon" and would read "Basic Lillie's" as the owner
+    if m := re.fullmatch(r"([A-Z][\w.]*(?: [A-Z][\w.]*)*'s) Pokémon", kind):    # "Team Rocket's Pokémon" (Rocket Rush)
         return lambda x: mt.is_pokemon(x) and mt.name(x).startswith(m.group(1) + " ")
     if kind == "Basic Energy":
         return lambda x: is_basic_energy(mt.raw(x))
@@ -548,10 +549,12 @@ def attach_target(mt, p, energy, targets, prompt):
         c = t.choose(p, prompt, [{"id": f"onto:{x.uid}", "label": f"Attach to {mt.name(x)}", "short": "Attach here", "uids": [x.uid]}
                                  for x in targets])
         return t.pieces[int(c.split(":")[1])]
-    def need_after(x):
-        before, after = mt.best_attack_need(x)[0], mt.best_attack_need(x, [energy_provides(mt.raw(energy))])[0]
+    provided = energy_provides(mt.raw(energy))
+    def need_drop_then_need_left(x):
+        before = mt.best_attack_need(x)[0]
+        after = mt.best_attack_need(x, [provided])[0]
         return (after - before, after)
-    return min(targets, key=need_after)
+    return min(targets, key=need_drop_then_need_left)
 
 
 def choose_hand_energy(mt, p, m, cards):
@@ -574,7 +577,8 @@ def do_hand_attach_to(mt, p, m, card):
     got = choose_hand_energy(mt, p, m, cards)
     if not got or not targets:
         return
-    same = m.group("one") and attach_target(mt, p, got[0], targets, f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to")
+    same_prompt = f"Choose the Pokémon to attach {mt.plural(len(got), 'Energy card')} to"
+    same = m.group("one") and attach_target(mt, p, got[0], targets, same_prompt)
     onto = [(e, same or attach_target(mt, p, e, targets, f"Choose the Pokémon to attach {mt.name(e)} to")) for e in got]
     with t.step(f"{t.names[p]} attaches {', '.join(f'{mt.name(e)} to {mt.name(pk)}' for e, pk in onto)} from their hand.", p):
         for e, pk in onto:
