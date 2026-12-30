@@ -509,6 +509,34 @@ def snipe_table(text, marks=(0, 30)):
     return t, Match(t, raws), a, d, s1, s2
 
 
+def test_exciting_dance_switches_the_attacker_then_switches_their_active_out():
+    """Exciting Dance (Quaquaval ex sv02-052, ptcg#67) and its siblings (Bounce, Wormhole, Rapid Spin): the attacker switches with
+    1 of your Benched Pokémon first, then "If you do" switches their Active out; "You may" lets a person say no."""
+    dance = ("Switch this Pokémon with 1 of your Benched Pokémon. If you do, switch out your opponent's Active Pokémon to the Bench. "
+             "(Your opponent chooses the new Active Pokémon.)")
+    for text in (dance, "Switch this Pokémon with 1 of your Benched Pokémon.", "Switch Exeggutor with 1 of your Benched Pokémon.",
+                 "Switch this Pokémon with 1 of your Benched Pokémon. If you do, your opponent switches their Active Pokémon with 1 of "
+                 "their Benched Pokémon.",
+                 "Switch this Pokémon with 1 of your Benched Pokémon. Then, your opponent switches his or her Active Pokémon with 1 of "
+                 "his or her Benched Pokémon.", "You may switch this Pokémon with 1 of your Benched Pokémon."):
+        assert effect_played({"effect": text}), text
+    t, mt, a, d, s1, s2 = snipe_table(dance)
+    mine = t.zone(0, "prizes")[0]
+    t.move(mine, "bench")
+    mt.strike(0, mt.attacks(a)[0])
+    assert a.zone == "bench" and t.zone(0, "active") == [mine] and d.zone == "bench" and t.zone(1, "active")[0] in (s1, s2)
+    log = " ".join(s["log"] for s in t.steps)
+    assert log.index("A switches Sneasel with Embling.") < log.index("B switches Big out for Sprig.")
+    t, mt, a, d, s1, s2 = snipe_table(dance)      # no Bench of your own: no switch, so theirs doesn't switch either
+    mt.strike(0, mt.attacks(a)[0])
+    assert a.zone == "active" and d.zone == "active"
+    t, mt, a, d, s1, s2 = snipe_table("You may switch this Pokémon with 1 of your Benched Pokémon.")
+    t.move(t.zone(0, "prizes")[0], "bench")
+    t.humans, t.choices = {0}, ["skip"]
+    mt.strike(0, mt.attacks(a)[0])
+    assert a.zone == "active"
+
+
 def test_damage_to_the_other_sides_bench():
     sleeper = ("This attack does 20 damage to 1 of your opponent's Benched Pokémon for each damage counter on that Pokémon. "
                "(Don't apply Weakness and Resistance for Benched Pokémon.)")

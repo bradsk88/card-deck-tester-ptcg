@@ -111,11 +111,14 @@ PILFER = re.compile(FLIP_IF + r"(?:[Cc]hoose (a|\d+) random cards? from your opp
 # Roar (Growlithe me06-018, ptcg#58) and its siblings (~160 attacks: Wing Flick, Kick Away, Whirlwind): after the damage the
 # opponent switches their Active Pokémon with 1 of their Benched Pokémon, their own pick (trainers.do_switch_out); group 1 the coin,
 # "may" the attacker's side chooses whether to (the AI always does)
-SWITCH_OUT = re.compile(FLIP_IF + rf"(?:[Ss]witch out your opponent's Active Pokémon to the Bench\.(?: (?:<em>)?\(Your opponent chooses the new "
+SWITCH_OUT = re.compile(r"(?:(?<=with 1 of your Benched Pokémon\. )If you do, |" + FLIP_IF + ")" + rf"(?:[Ss]witch out your opponent's Active Pokémon to the Bench\.(?: (?:<em>)?\(Your opponent chooses the new "
                         rf"Active Pokémon\.\)(?:</em>)?)?|(?:Then, y|[Yy])our opponent switches (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
                         rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?|"
                         rf"(?P<may>You may have your opponent switch) (?:the Defending Pokémon|{THEIR} Active Pokémon) with 1 "
                         rf"of {THEIR} Benched Pokémon(?:, if any)?\.(?: \(Do the damage before switching the Pokémon\.\))?)")
+# Exciting Dance (Quaquaval ex sv02-052, ptcg#67) and its siblings (Bounce, ~130 attacks): the attacker switches with 1 of your
+# Benched Pokémon, your pick; "You may" a person may decline; a SWITCH_OUT that follows with "If you do," needs the switch
+SELF_SWITCH = re.compile(r"(?:(?P<may>You may s)|S)witch (?:this Pokémon|[A-Z][\w'’ -]*?) with 1 of your Benched Pokémon\.")
 # Destructive Flame (Heatmor me06-024, ptcg#59) and its siblings (~300 attacks: Hyper Beam, Pouty Slap, Mach Cut): an Energy
 # off the opponent's Active Pokémon, the attacker's side picking; group 1 the coin, "random" picked at random, "special" only Special
 DISCARD_THEIRS = re.compile(FLIP_IF + r"[Dd]iscard (?:an|(?P<random>a random)|(?P<special>a Special)) Energy(?: card)? (?:from|attached to) "
@@ -374,7 +377,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, SWITCH_OUT, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, SELF_SWITCH, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def coins(s):
@@ -1556,7 +1559,10 @@ class Match:
             self.opponent_discards_from_hand(d.owner, m)
         if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
-        if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench"):
+        s = SELF_SWITCH.search(text)
+        switched = bool(s) and a.zone == "active" and self.switch_self(a, atk, s)
+        if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \
+                and (switched or not (s and text[s.end():].startswith(" If you do,"))):
             self.switch_out_defender(a, d, atk, m)
 
     def opponent_discards_from_hand(self, o, m):
@@ -1566,6 +1572,18 @@ class Match:
         got = trainers.choose_cards(self, o, hand, n, f"Choose {'a card' if n == 1 else f'{n} cards'} to discard from your hand",
                                     ai=sorted(hand, key=lambda x: trainers.need(self, o, x))[:n], exact=True)
         self.take_from_hand(o, got, "discard")
+
+    def switch_self(self, a, atk, m):
+        """SELF_SWITCH: the attacker `a` switches with 1 of its owner's Benched Pokémon, their pick; for "You may", a person
+        says whether to first (the AI always does). -> whether it switched."""
+        t, p = self.t, a.owner
+        if not t.zone(p, "bench"):
+            return False
+        if m.group("may") and p in t.humans and t.choose(p, f"{atk.get('name')}: switch {self.name(a)} with 1 of your Benched Pokémon?", [
+                {"id": "switch", "label": "Switch", "uids": [a.uid]}, {"id": "skip", "label": "Don't switch", "uids": []}]) != "switch":
+            return False
+        trainers.do_switch(self, p, m, None)
+        return True
 
     def switch_out_defender(self, a, d, atk, m):
         """SWITCH_OUT: the opponent switches their Active `d` with 1 of their Benched Pokémon, their pick; for "You may have",
