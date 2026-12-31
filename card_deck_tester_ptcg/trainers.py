@@ -2,7 +2,8 @@
 switch, ...); a card is played only when pieces cover all of its text, so nothing is half played. Each piece
 can say what it's worth now (None: it can't be played) and do itself; a card is worth the sum of its pieces.
 
-Pokémon Tools (TOOLS) stay attached and change HP or damage; the Match asks `tool_hp` and `tool_damage`.
+Pokémon Tools (TOOLS) stay attached and change HP, damage or Special Conditions; the Match asks `tool_why_not` where one
+may go, then `tool_hp`, `tool_immune` and `tool_damage`.
 Stadiums (STADIUMS) stay in play for both players; the Match offers what one lets a player do as a move of its own.
 Not played yet: Trainers whose text has a piece not listed here."""
 
@@ -1328,16 +1329,15 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
 ]
 EFFECTS = [(re.compile(pat), worth, do, late) for pat, worth, do, late in EFFECTS]
 
-# HP a Tool gives the Pokémon it's attached to, if it is one of "who" (none: any; Basic, Stage 1, Ancient, a type, an owner's:
-# Bravery Charm, Hero's Cape, Bodybuilding Dumbbells, Leaf Cape, Cynthia's Power Weight), with "immune": no Special
-# Conditions (Ancient Booster Energy Capsule sv04-159, ptcg#74)
-HP_TOOL = re.compile(r"The (?:(?P<who>Basic|Stage 1|Stage 2|Ancient|Future|\{[GRWLPFDMY]\}|[A-Z]\w*'s) )?Pokémon this card is attached to "
-                     r"gets \+(?P<hp>\d+) HP(?P<immune>, recovers from all Special Conditions, and can't be affected by any Special "
-                     r"Conditions)?\.")
-IMMUNE_TOOL = re.compile(r"The Pokémon this card is attached to can't be affected by any Special Conditions\."
-                         r"(?: \(Remove any Special Conditions affecting that Pokémon\.\))?")     # Sparkling Robe
 TOOLS = [  # (pattern, kind, ...): HP, damage or protection a Tool gives the Pokémon it's attached to
-    (HP_TOOL, "hp"), (IMMUNE_TOOL, "immune"),
+    # HP, only for the Pokémon "who" names: none (Hero's Cape), Basic (Bravery Charm), Stage 1 or 2 (Bodybuilding Dumbbells),
+    # Ancient or Future (Ancient Booster Energy Capsule sv04-159, ptcg#74), a type (Leaf Cape), an owner's (Cynthia's Power
+    # Weight); "immune": it also keeps Special Conditions off that Pokémon
+    (re.compile(r"The (?:(?P<who>Basic|Stage 1|Stage 2|Ancient|Future|\{[GRWLPFDMY]\}|[A-Z]\w*'s) )?"
+                r"Pokémon this card is attached to gets \+(?P<hp>\d+) HP"
+                r"(?P<immune>, recovers from all Special Conditions, and can't be affected by any Special Conditions)?\."), "hp"),
+    (re.compile(r"The Pokémon this card is attached to can't be affected by any Special Conditions\."
+                r"(?: \(Remove any Special Conditions affecting that Pokémon\.\))?"), "immune"),     # Sparkling Robe
     (re.compile(r"Attacks used by the Pokémon this card is attached to do (\d+) more damage to your opponent's Active Pokémon ex "
                 r"\(before applying Weakness and Resistance\)\."), "ex damage"),
 ]
@@ -1621,40 +1621,35 @@ def tool_effects(mt, piece):
                 yield kind, m
 
 
-def tool_fits(mt, piece, m):
-    """Whether Pokémon `piece` is one of an HP Tool's "who" (HP_TOOL), or any Pokémon for a Tool that names none."""
-    who = m.re is HP_TOOL and m["who"]
-    if not who:
-        return True
-    raw = mt.raw(piece)
-    if who == "Basic":
-        return mt.is_basic(piece)
-    if who.startswith("Stage"):
-        return raw.get("stage") == who.replace(" ", "")
-    if who in ("Ancient", "Future"):
-        return has_paradox_trait(raw, who)
-    if who.startswith("{"):
-        return SYMBOL_TYPE.get(who[1]) in (raw.get("types") or [])
-    return mt.name(piece).startswith(who + " ")
+def tool_fits(mt, piece, who):
+    """Whether Pokémon `piece` is one of the Pokémon an HP Tool's "who" names ("Basic", "{G}"), or any for None."""
+    return kind_test(mt, f"{who} Pokémon" if who else "Pokémon")(piece)
 
 
 def tool_why_not(mt, tool, piece):
-    """Why `tool` (a played Tool) can't go on `piece`: it gives nothing to a Pokémon that isn't one of its "who"; or None."""
-    for (_, kind), m in plan(mt.raw(tool)) or []:
-        if kind == "hp" and not tool_fits(mt, piece, m):
-            who = m["who"].replace("{", "").replace("}", "")
-            who = next((k for k, v in TYPE_SYMBOL.items() if v == who), who)
-            return f"Only goes on {'an' if who[0] in 'AEIOU' else 'a'} {who} Pokémon"
-    return None
+    """Why `tool` (a Tool trainers.plan reads) can't go on `piece`, or None: a Pokémon holds one Tool, and an HP Tool goes
+    only on the Pokémon its "who" names."""
+    if any(mt.raw(x).get("trainerType") == "Tool" for x in piece.attached):
+        return f"{mt.name(piece)} already has a Tool"
+    misfit = next((m["who"] for (_, kind), m in plan(mt.raw(tool)) or []
+                   if kind == "hp" and not tool_fits(mt, piece, m["who"])), None)
+    return misfit and only_goes_on(misfit)
+
+
+def only_goes_on(who):
+    """'Only goes on a Grass Pokémon' for an HP Tool's "who" ("{G}")."""
+    who = SYMBOL_TYPE.get(who.strip("{}"), who)
+    return f"Only goes on {'an' if who[0] in 'AEIOU' else 'a'} {who} Pokémon"
 
 
 def tool_hp(mt, piece):
-    return sum(int(m["hp"]) for kind, m in tool_effects(mt, piece) if kind == "hp" and tool_fits(mt, piece, m))
+    return sum(int(m["hp"]) for kind, m in tool_effects(mt, piece) if kind == "hp" and tool_fits(mt, piece, m["who"]))
 
 
 def tool_immune(mt, piece):
     """Whether a Tool attached to `piece` keeps Special Conditions off it."""
-    return any(kind == "immune" or kind == "hp" and m["immune"] and tool_fits(mt, piece, m) for kind, m in tool_effects(mt, piece))
+    return any(kind == "immune" or (kind == "hp" and m["immune"] and tool_fits(mt, piece, m["who"]))
+               for kind, m in tool_effects(mt, piece))
 
 
 def tool_damage(mt, attacker, defender):
