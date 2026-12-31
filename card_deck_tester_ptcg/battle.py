@@ -1118,16 +1118,22 @@ class Match:
         Benched Pokémon with the strongest attack."""
         t = self.t
         for tool in [x for x in t.zone(p, "hand") if self.raw(x).get("trainerType") == "Tool" and trainers.plan(self.raw(x))]:
-            kinds = {kind for (_, kind), _ in trainers.plan(self.raw(tool))}
             free = [pk for pk in t.zone(p, "active") + t.zone(p, "bench")
                     if not any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached)
-                    and ("hp" not in kinds or self.is_basic(pk))]
+                    and not trainers.tool_why_not(self, tool, pk)]
             if not free:
                 continue
             pk = max(free, key=lambda x: (x.zone == "active", self.best_attack_need(x)[1]))
-            with t.step(f"{t.names[p]} attaches {self.name(tool)} to {self.name(pk)}.", p):
-                t.attach(tool, pk)
-                t.played(tool)
+            self.attach_tool(p, tool, pk)
+
+    def attach_tool(self, p, tool, pk):
+        """`tool` goes on `pk`; one that keeps Special Conditions off it (trainers.tool_immune) takes those it has off."""
+        t = self.t
+        with t.step(f"{t.names[p]} attaches {self.name(tool)} to {self.name(pk)}.", p):
+            t.attach(tool, pk)
+            t.played(tool)
+            if trainers.tool_immune(self, pk) and any(c in CONDITIONS for c in pk.tags):
+                t.tag(pk, [c for c in pk.tags if c not in CONDITIONS])
 
     def after_effects(self, a, atk, coin=None):
         """The attacker's own effects: discarding Energy from it, not attacking next turn. `coin`: the attack's coin
@@ -1776,7 +1782,10 @@ class Match:
         return g[1] or "an attack" if g and g[0] >= self.t.turn and NO_ENERGY in piece.tags else None
 
     def inflict(self, piece, conds, poison=1):
-        """`poison`: the damage counters a new Poison puts on at each Checkup (it replaces a stronger one)."""
+        """`poison`: the damage counters a new Poison puts on at each Checkup (it replaces a stronger one); none on a
+        Pokémon a Tool keeps them off (trainers.tool_immune)."""
+        if trainers.tool_immune(self, piece):
+            return
         if "Poisoned" in conds:
             piece.state["poison"] = poison
         keep = [c for c in piece.tags if c not in conds and not (c in TURNED and any(n in TURNED for n in conds))]
@@ -1927,11 +1936,10 @@ class Match:
                         plain=True)     # what it does is plain to see: most of the card in the hand does it
             elif raw.get("trainerType") == "Tool":
                 known = trainers.plan(raw)
-                kinds = {kind for (_, kind), _ in known or []}
                 for pk in in_play:
                     off = (CANT_PLAY if not known else
                            f"{self.name(pk)} already has a Tool" if any(self.raw(y).get("trainerType") == "Tool" for y in pk.attached) else
-                           "Only goes on a Basic Pokémon" if "hp" in kinds and not self.is_basic(pk) else None)
+                           trainers.tool_why_not(self, x, pk))
                     add(f"tool:{x.uid}:{pk.uid}", f"Attach {self.name(x)} to {self.name(pk)}", [x, pk], off, group="Attach to",
                         short=f"Attach to {self.name(pk)}", **unsupported(not known, raw))
             elif raw.get("trainerType") in ("Item", "Supporter"):
@@ -2034,11 +2042,13 @@ class Match:
                     x.state["in"] = t.turn
                 if self.on_play(p, x, "evolve"):
                     return True
-            elif kind in ("energy", "tool"):
+            elif kind == "tool":
+                self.attach_tool(p, x, pk)
+            elif kind == "energy":
                 with t.step(f"{t.names[p]} attaches {self.name(x)} to {self.name(pk)}.", p):
                     t.attach(x, pk)
                     t.played(x)
-                energy_done = energy_done or kind == "energy"
+                energy_done = True
             elif kind == "stadium":
                 self.play_stadium(p, x)
             elif kind == "ability":

@@ -3059,9 +3059,48 @@ def test_fury_cutter_does_more_by_how_many_coins_are_heads():
     assert effect_played(rattle) and attack_damage(rattle, 0, lambda: next(it)) == 60
 
 
+CAPSULE = trainer("Ancient Booster Energy Capsule", "Tool", "The Ancient Pokémon this card is attached to gets +60 HP, recovers from all "
+                  "Special Conditions, and can't be affected by any Special Conditions.")
+
+
+def test_ancient_booster_energy_capsule_gives_an_ancient_pokemon_60_hp_and_keeps_special_conditions_off():
+    """ptcg#74: Ancient Booster Energy Capsule (sv04-159): attaching it cures, then nothing sticks; only on an Ancient Pokémon."""
+    moon = {**mon("Roaring Moon", 130, types=("Darkness",)), "id": "sv04-124"}         # printed Ancient
+    t, mt, a, d = table_with(moon, mon("Big", 300), deck=[CAPSULE, mon("Plain")])
+    cap, plain = t.zone(0, "deck")
+    t.move(cap, "hand"); t.move(plain, "bench")
+    t.humans = {0}
+    opts = {o["id"]: o for o in mt.turn_options(0, False, False)}
+    assert not opts[f"tool:{cap.uid}:{a.uid}"].get("off") and "report" not in opts[f"tool:{cap.uid}:{a.uid}"]
+    assert opts[f"tool:{cap.uid}:{plain.uid}"]["off"] == "Only goes on an Ancient Pokémon"
+    mt.inflict(a, ["Poisoned", "Confused"])
+    mt.attach_tool(0, cap, a)
+    assert mt.hp(a) == 190 and a.tags == []                               # +60 HP, and it recovers
+    mt.inflict(a, ["Asleep"])
+    assert a.tags == []                                                   # nothing sticks while it's attached
+
+
+def test_hp_tools_name_whom_they_fit():
+    """The HP Tool wording, widened (ptcg#74), on a Basic {G} Pokémon: any Pokémon's and a type's fit, a Stage's and an
+    owner's don't; Sparkling Robe's immunity alone is read too."""
+    from card_deck_tester_ptcg import trainers
+    t, mt, a, d = table_with(mon("Leafy", 70, types=("Grass",)), mon("Big", 300))
+    cases = [("Giant Cape", "The Pokémon this card is attached to gets +20 HP.", 20),
+             ("Leaf Cape", "The {G} Pokémon this card is attached to gets +30 HP.", 30),
+             ("Dumbbells", "The Stage 1 Pokémon this card is attached to gets +40 HP.", 0),
+             ("Power Weight", "The Cynthia's Pokémon this card is attached to gets +70 HP.", 0)]
+    for name, text, want in cases:
+        tool = trainer(name, "Tool", text)
+        m = trainers.plan(tool)[0][1]
+        assert trainers.tool_fits(mt, a, m) == bool(want), name
+    robe = trainer("Sparkling Robe", "Tool", "The Pokémon this card is attached to can't be affected by any Special Conditions. "
+                   "(Remove any Special Conditions affecting that Pokémon.)")
+    assert [kind for (_, kind), _ in trainers.plan(robe)] == ["immune"]
+
+
 def test_bravery_charm_adds_hp_only_while_the_pokemon_is_basic():
     """Bravery Charm (+50 HP to the Basic Pokémon it is attached to) stops counting once that Pokémon evolves; a Tool
-    that adds HP to any Pokémon (Hero's Cape) isn't played yet, and says so."""
+    that adds HP to any Pokémon (Hero's Cape) is played too."""
     from card_deck_tester_ptcg.battle import battle_gaps
     charm = trainer("Bravery Charm", "Tool", "The Basic Pokémon this card is attached to gets +50 HP.")
     stage1 = mon("Bewear", 120, "Stage1", "Stufful")
@@ -3072,7 +3111,7 @@ def test_bravery_charm_adds_hp_only_while_the_pokemon_is_basic():
     assert mt.name(evo) == "Bewear" and [mt.name(x) for x in evo.attached] == ["Bravery Charm"]
     assert mt.hp(evo) == 120                              # the Charm stays attached, adding nothing
     cape = trainer("Hero's Cape", "Tool", "The Pokémon this card is attached to gets +100 HP.")
-    assert [g["text"] for g in battle_gaps(cape)] == ["Not played in test battles"]
+    assert battle_gaps(cape) == []                            # ptcg#74: any Pokémon's HP Tool is played too
 
 
 def test_shred_ignores_damage_cuts_and_guards_on_the_defender_but_not_weakness():
