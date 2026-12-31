@@ -326,10 +326,10 @@ def pick_their_move(mt, p, m, src):
     k = most
     if m.group(1) and most > 1:
         c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
-                     [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": []} for i in range(most, 0, -1)])
+                     [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": [], "pick": True} for i in range(most, 0, -1)])
         k = int(c.split(":")[1])
     c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
-                 [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid]} for y in theirs if y is not src])
+                 [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True} for y in theirs if y is not src])
     return src, k, t.pieces[int(c.split(":")[1])]
 
 
@@ -363,13 +363,13 @@ def do_mover(mt, p, m, card):
         most = min(int(m.group(1)), src.marks // 10)
         if most > 1:
             c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
-                         [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": []} for i in range(most, 0, -1)])
+                         [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": [], "pick": True} for i in range(most, 0, -1)])
             k = int(c.split(":")[1])
         else:
             k = most
         theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
         c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
-                     [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid]} for y in theirs])
+                     [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True} for y in theirs])
         dst = t.pieces[int(c.split(":")[1])]
     with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
         t.mark(src, src.marks - 10 * k)

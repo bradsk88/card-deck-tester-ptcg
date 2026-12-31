@@ -1263,7 +1263,7 @@ class Match:
                 while len(picks) < min(many, len(pool)):
                     n = len(picks) + 1
                     c = t.choose(p, f"{ab.get('name')}: choose a Pokémon to put {self.plural(per, 'damage counter')} on ({n} of {many})", [
-                        *({"id": f"counter:{y.uid}", "label": f"{self.name(y)}", "short": "Put it here", "uids": [y.uid]}
+                        *({"id": f"counter:{y.uid}", "label": f"{self.name(y)}", "short": "Put it here", "uids": [y.uid], "pick": True}
                           for y in pool if y not in picks),
                         {"id": "skip", "label": "Don't use it" if not picks else "Done", "uids": []}])
                     if not c or c == "skip":

@@ -1743,6 +1743,24 @@ def test_painful_spoons_asks_a_person_how_many_and_onto_which():
     assert d.marks == 10 and s2.marks == 10
 
 
+def test_painful_spoons_asks_how_many_and_onto_which_in_dialogs():
+    """ptcg#72: each of a person's questions is a dialog pick, as "from which" already was."""
+    from card_deck_tester.battle import Pending
+    t, mt, a, d, s1, s2 = spoons_table()
+    t.humans = {0}
+    t.mark(d, 20)
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert [(o["label"], o.get("pick")) for o in t.pending["options"]] == [("2 damage counters", True), ("1 damage counter", True)]
+    t, mt, a, d, s1, s2 = spoons_table()
+    t.humans, t.choices = {0}, ["n:1"]
+    t.mark(d, 20)
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert t.pending["prompt"] == "Choose your opponent's Pokémon to put 1 damage counter on"
+    assert all(o.get("pick") for o in t.pending["options"])
+
+
 def test_moving_an_exact_count_of_their_damage_counters_asks_a_person_only_onto_which():
     exact = "Once during your turn, you may move 2 damage counters from 1 of your opponent's Pokémon to another of their Pokémon."
     t, mt, a, d, s1, s2 = spoons_table(exact, "t-ralakazam-exact")
@@ -1760,6 +1778,7 @@ def test_adrena_brain_asks_a_person_how_many_and_onto_which():
     with pytest.raises(Pending):
         trainers.use_ability(mt, 0, a, 0)
     assert [o["label"] for o in t.pending["options"]] == ["3 damage counters", "2 damage counters", "1 damage counter"]
+    assert all(o.get("pick") for o in t.pending["options"])                       # ptcg#72: in a dialog
     t2, mt2, a2, d2 = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
     t2.humans, t2.choices = {0}, ["n:2", f"onto:{d2.uid}"]
     t2.mark(a2, 50)
