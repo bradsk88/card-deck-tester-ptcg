@@ -1254,6 +1254,77 @@ def test_a_stadium_this_app_cant_play_is_greyed_with_a_report_link():
     assert o["off"] == "This app can't play this card yet" and "report" in o
 
 
+GAPEJAW = trainer("Gapejaw Bog", "Stadium", "Whenever either player puts a Basic Pokémon from their hand onto their Bench, put 2 damage "
+                  "counters on that Pokémon.")
+RUINS = trainer("Risky Ruins", "Stadium", "Whenever any player puts a Basic non-{D} Pokémon onto their Bench during their turn, place "
+                "2 damage counters on that Pokémon.")
+
+
+def test_bench_toll_stadium_wordings():
+    """ptcg#71: Gapejaw Bog (swsh10-142) and its siblings: which Basic Pokémon put onto a Bench take how many counters."""
+    from card_deck_tester_ptcg import trainers
+    old = "This card stays in play when you play it. Discard this card if another Stadium card comes into play. If another card " \
+          "with the same name is in play, you can't play this card. "
+    magma = trainer("Team Magma's Secret Base", "Stadium", "Whenever any player puts a Basic Pokémon (except for Team Magma Pokémon) "
+                    "from his or her hand onto his or her Bench, put 2 damage counters on that Pokémon.")
+    miasma = trainer("Miasma Valley", "Stadium", old + "Whenever any player puts a Basic Pokémon (excluding Grass or Psychic Pokémon) "
+                     "from his or her hand onto his or her Bench, put 2 damage counters on that Pokémon.")
+    fire, grass, dark = mon("Fire"), mon("Leaf", types=("Grass",)), mon("Dark", types=("Darkness",))
+    groudon, stage1 = mon("Team Magma's Groudon"), mon("Evo", stage="Stage1", evolve_from="Fire")
+    for stadium in (GAPEJAW, RUINS, magma, miasma):
+        assert trainers.stadium_kind(stadium) == "bench-toll"
+    assert [trainers.bench_toll(GAPEJAW, x, True) for x in (fire, grass, dark, stage1)] == [2, 2, 2, 0]
+    assert trainers.bench_toll(GAPEJAW, fire, from_hand=False) == 0              # searched from the deck: not "from their hand"
+    assert [trainers.bench_toll(RUINS, x, False) for x in (fire, dark)] == [2, 0]  # from anywhere, but not {D}
+    assert [trainers.bench_toll(magma, x, True) for x in (fire, groudon)] == [2, 0]
+    assert [trainers.bench_toll(miasma, x, True) for x in (fire, grass)] == [2, 0]
+
+
+def test_a_bench_toll_stadium_hurts_basic_pokemon_benched_during_a_turn():
+    """ptcg#71: Gapejaw Bog puts 2 counters on each Basic Pokémon benched from the hand (either player's), Knocking Out one
+    with 20 HP or less; setup and a search from the deck put none; Risky Ruins counts the search too."""
+    from card_deck_tester_ptcg import trainers
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW, mon("Pal"), mon("Tiny", 20), mon("Pal2")])
+    bog, pal, tiny, pal2 = t.zone(0, "deck")
+    mt.play_stadium(0, bog)
+    assert logs(t)[-1] == "A plays Gapejaw Bog."
+    mt.bench_basics(0, [pal])
+    assert pal.marks == 20 and logs(t)[-1] == "Gapejaw Bog: 2 damage counters on Pal."
+    assert [o.get("from") for st in t.steps for o in st["ops"] if o["op"] == "marks"][-1] == bog.uid   # shown flying from the Stadium
+    for (_, _, do, _), m in trainers.plan(NEST):
+        do(mt, 0, m, bog)
+    assert sum(x.marks for x in t.zone(0, "bench")) == 20                          # Nest Ball's search: none
+    t.turn = 0
+    mt.bench_basics(0, [x for x in t.zone(0, "deck") if mt.name(x) == "Pal2"])
+    assert sum(x.marks for x in t.zone(0, "bench")) == 20                          # setup: none
+    t.turn = 4
+    t.move(tiny, "hand")
+    assert mt.bench_basics(0, [tiny]) and tiny.zone == "discard" and t.winner == 1  # Knocked Out: B takes its (last) Prize cards
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[RUINS, mon("Pal")])
+    mt.play_stadium(0, t.zone(0, "deck")[0])
+    for (_, _, do, _), m in trainers.plan(NEST):
+        do(mt, 0, m, a)
+    assert [x.marks for x in t.zone(0, "bench")] == [20]
+
+
+def test_the_ai_plays_a_bench_toll_stadium_with_no_basic_pokemon_in_hand():
+    from card_deck_tester_ptcg.battle import battle_gaps
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW, mon("Pal")])
+    bog, pal = t.zone(0, "deck")
+    t.move(bog, "hand"); t.move(pal, "hand")
+    mt.ai_stadium(0)
+    assert mt.stadium() is None                                                    # it would hurt its own Pal
+    t.move(pal, "discard")
+    mt.ai_stadium(0)
+    assert mt.stadium() is bog and battle_gaps(GAPEJAW) == []
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW])
+    t.humans = {0}
+    bog, = t.zone(0, "deck")
+    t.move(bog, "hand")
+    o = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"stadium:{bog.uid}")
+    assert not o.get("off") and "report" not in o                                 # a person may play it
+
+
 def test_switch_boss_and_generator_are_yours_to_play_and_to_choose():
     """Switch, Boss's Orders and Electric Generator (dev, 2026-12-21: option A): a person is greyed out only by the
     rule (a Benched Pokémon to switch in, to bring in, of the type to put Energy on), not by the AI's judgement of when

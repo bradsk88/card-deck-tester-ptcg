@@ -478,7 +478,8 @@ def battle_gaps(raw):
             gaps.append({"text": f"{atk.get('name')}: only its damage is played in test battles",
                          "report": report_url(raw, atk.get("name"), atk.get("effect"))})
     kind = raw.get("trainerType")
-    if kind == "Stadium" and not trainers.stadium_plan(raw) or kind and kind != "Stadium" and not trainers.plan(raw):   # the AI uses a Stadium only through its plan
+    ai_plays = trainers.stadium_plan(raw) or trainers.stadium_kind(raw) == "bench-toll"   # the AI's Stadiums: Match.stadium_worth
+    if kind == "Stadium" and not ai_plays or kind and kind != "Stadium" and not trainers.plan(raw):
         gaps.append({"text": "Not played in test battles",
                      "report": report_url(raw, raw.get("name"), raw.get("effect"))})
     return gaps
@@ -567,9 +568,14 @@ class Match:
             do(self, p, m, here)
 
     def stadium_worth(self, p, x):
-        """What using Stadium `x` this turn is worth to `p` (0 for one with no plan or when it can't be used now)."""
+        """What using Stadium `x` this turn is worth to `p` (0 for one with no plan or when it can't be used now); a
+        bench-toll Stadium is worth a little while `p` has no Basic Pokémon in hand to be hurt by it."""
         pl = trainers.stadium_plan(self.raw(x))
-        return (trainers.worth(self, p, x, pl) or 0) if pl else 0
+        if pl:
+            return trainers.worth(self, p, x, pl) or 0
+        if trainers.stadium_kind(self.raw(x)) == "bench-toll":
+            return 0 if any(self.is_pokemon(y) and self.raw(y).get("stage") == "Basic" for y in self.t.zone(p, "hand")) else 0.5
+        return 0
 
     def ai_stadium(self, p):
         """The AI plays the Stadium in its hand worth the most to use now, if that beats the one in play (never one of
@@ -1169,9 +1175,29 @@ class Match:
                 if t.turn:     # not at setup, where both sides' cards go down unseen
                     t.reveal(x)
         if t.turn:
+            if self.bench_toll(basics, from_hand=True):
+                return True
             for x in basics:
-                if self.entry_counters(p, x) or self.on_play(p, x, "bench"):
+                if x.zone == "bench" and (self.entry_counters(p, x) or self.on_play(p, x, "bench")):
                     return True
+        return False
+
+    def bench_toll(self, pieces, from_hand):
+        """The Stadium in play's damage counters on Pokémon just put onto a Bench (trainers.bench_toll; none at setup).
+        -> True if a Knock Out ended the game."""
+        t, here = self.t, self.stadium()
+        if not here or not t.turn:
+            return False
+        hit = [(x, n) for x in pieces if (n := trainers.bench_toll(self.raw(here), self.raw(x), from_hand))]
+        if not hit:
+            return False
+        with t.step(f"{self.name(here)}: " + ", ".join(f"{self.plural(n, 'damage counter')} on {self.name(x)}" for x, n in hit) + ".",
+                    hit[0][0].owner):
+            for x, n in hit:
+                t.mark(x, x.marks + 10 * n, source=here)
+        for x, _ in hit:
+            if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(1 - x.owner, x):
+                return True
         return False
 
     def on_play(self, p, x, how):

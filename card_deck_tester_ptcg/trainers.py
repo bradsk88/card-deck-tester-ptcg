@@ -427,6 +427,7 @@ def do_bench(mt, p, m, card):
             t.played(x)
             x.state["in"] = t.turn
         t.shuffle(p)
+    mt.bench_toll(got, from_hand=False)
 
 
 def hand_worth(mt, p, m, card):
@@ -1253,11 +1254,39 @@ RETREAT_STADIUM = re.compile(rf"The Retreat Cost of each (?:{_WHO}) in play(?: \
                              r"(?P<n>(?:\{C\}|Colorless)+|\d+) (?P<how>less|more)\.")
 RETREAT_NONE_STADIUM = re.compile(rf"(?:{_WHO}) in play \(both yours and your opponent['’]s\) have no Retreat Cost\.")
 
+_OLD_STADIUM = (r"(?:This card stays in play when you play it\. Discard this card if another Stadium card comes into play\. If "
+                r"another card with the same name is in play, you can't play this card\. )?")
+# Damage counters on each Basic Pokémon put onto a Bench (Gapejaw Bog swsh10-142, Team Magma's Secret Base, Miasma Valley:
+# from the hand; Risky Ruins me01-127: from anywhere, during that player's turn)
+BENCH_TOLL = re.compile(_OLD_STADIUM + r"Whenever (?:either|any) player puts a Basic (?:(?P<non>non-)?\{(?P<sym>[GRWLPFDMY])\} )?Pokémon"
+                        r"(?: \((?:except for|excluding) (?P<exempt>[^)]+) Pokémon\))? (?P<hand>from (?:their|his or her) hand )?"
+                        r"onto (?:their|his or her) Bench(?: during their turn)?, (?:put|place) (?P<n>\d+) damage counters? on that Pokémon\.")
+
 STADIUMS = [  # (pattern, kind): what a Stadium in play lets each player do on their turn (a move the Match offers), or
-    # "retreat": what it does by being in play (Match.retreat_cost)
+    # what it does by being in play: "retreat" (Match.retreat_cost), "bench-toll" (Match.bench_toll)
     (re.compile(r"Once during each player's turn, that player may put a card from their hand on top of their deck\."), "topdeck"),
-    (RETREAT_STADIUM, "retreat"), (RETREAT_NONE_STADIUM, "retreat"),
+    (RETREAT_STADIUM, "retreat"), (RETREAT_NONE_STADIUM, "retreat"), (BENCH_TOLL, "bench-toll"),
 ]
+
+
+def bench_toll(raw, mon, from_hand):
+    """The damage counters Stadium `raw` in play puts on Pokémon `mon` (its card) as it is put onto a Bench during a turn
+    (`from_hand`: from the hand, else from elsewhere, e.g. the deck), or 0."""
+    m = BENCH_TOLL.fullmatch((raw.get("effect") or "").strip())
+    if not m or mon.get("stage") != "Basic" or m["hand"] and not from_hand:
+        return 0
+    types = mon.get("types") or []
+    if m["sym"] and (SYMBOL_TYPE.get(m["sym"]) in types) == bool(m["non"]):
+        return 0
+    return 0 if m["exempt"] and _exempt(m["exempt"], mon) else int(m["n"])
+
+
+def _exempt(words, mon):
+    """Whether `mon` is one of "<words> Pokémon": types ("Grass or Psychic") or a name part ("Team Magma")."""
+    kinds = words.split(" or ")
+    if all(k in SYMBOL_TYPE.values() for k in kinds):
+        return any(k in (mon.get("types") or []) for k in kinds)
+    return words in (mon.get("name") or "")
 
 
 def stadium_retreat(raw, mon):
