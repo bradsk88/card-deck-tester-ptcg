@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from card_deck_tester.battle import Table
+from card_deck_tester.battle import Pending, Table
 from card_deck_tester.model import Card
 from card_deck_tester_ptcg import trainers
 from card_deck_tester_ptcg.battle import LOCK, ZONES, Match, attack_damage, effect_played, prize_value
@@ -1589,6 +1589,7 @@ def test_flying_entry_puts_a_counter_on_2_benched_pokemon_as_it_is_benched():
         mt.bench_basics(0, list(t.zone(0, "hand")))
     assert t.pending["prompt"] == "Flying Entry: choose a Pokémon to put 1 damage counter on (1 of 2)"
     assert [o["id"] for o in t.pending["options"]] == [f"counter:{xs[1].uid}", "skip"]     # Benched only
+    assert t.pending["options"][0]["pick"]
     t, mt, xs = entry_table(ZIG_ENTRY, [(60, 50), (60, 0)])
     mt.bench_basics(0, list(t.zone(0, "hand")))
     assert xs[0].zone == "discard" and t.zone(1, "active") == [xs[1]]     # any of their Pokémon: the Active too
@@ -1743,8 +1744,8 @@ def test_painful_spoons_asks_a_person_how_many_and_onto_which():
     assert d.marks == 10 and s2.marks == 10
 
 
-def test_painful_spoons_asks_how_many_and_onto_which_in_dialogs():
-    """ptcg#72: each of a person's questions is a dialog pick, as "from which" already was."""
+def test_painful_spoons_marks_how_many_and_onto_which_options_as_dialog_picks():
+    """ptcg#72"""
     from card_deck_tester.battle import Pending
     t, mt, a, d, s1, s2 = spoons_table()
     t.humans = {0}
@@ -1778,7 +1779,13 @@ def test_adrena_brain_asks_a_person_how_many_and_onto_which():
     with pytest.raises(Pending):
         trainers.use_ability(mt, 0, a, 0)
     assert [o["label"] for o in t.pending["options"]] == ["3 damage counters", "2 damage counters", "1 damage counter"]
-    assert all(o.get("pick") for o in t.pending["options"])                       # ptcg#72: in a dialog
+    assert all(o.get("pick") for o in t.pending["options"])
+    t, mt, a, d = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
+    t.humans, t.choices = {0}, ["n:2"]
+    t.mark(a, 50)
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert [o["id"] for o in t.pending["options"]] == [f"onto:{d.uid}"] and t.pending["options"][0]["pick"]
     t2, mt2, a2, d2 = table_with(ADRENA, mon("Small", 60), mine=[energy("Darkness")])
     t2.humans, t2.choices = {0}, ["n:2", f"onto:{d2.uid}"]
     t2.mark(a2, 50)
@@ -1792,29 +1799,41 @@ BOUQUET = {**mon("Meowscarada ex", 310, "Stage2", types=("Grass",)), "id": "t-me
 GRASS = {**energy("Grass"), "id": "Grass Energy"}
 
 
-def bouquet_table(hand=(GRASS,), bench=2):
-    """Seat 0: Meowscarada ex Active, `hand` in hand, 3 Prize cards; seat 1: Big (300 HP) Active, `bench` Sprig (60 HP) Benched."""
+def counters_on_ability(name, effect):
+    """Meowscarada ex's card with an Ability `name` worded `effect` instead of Bouquet Magic."""
+    return {**BOUQUET, "id": f"t-{name}", "abilities": [{"type": "Ability", "name": name, "effect": effect}]}
+
+
+def bouquet_table(hand=(GRASS,), bench=2, user=BOUQUET, their_bench=()):
+    """Seat 0: `user` (Meowscarada ex) Active, `hand` in hand, 3 Prize cards; seat 1: Big (300 HP) Active, `bench` Sprig
+    (60 HP) Benched, then `their_bench`."""
     big = mon("Big", 300)
     card = lambda r: Card(r["id"], r["name"], "pokemon")
-    t = Table(ZONES, [[card(BOUQUET), *map(card, hand)] + [card(FIRE)] * 3, [card(big)] + [card(SPROUT)] * bench], ["A", "B"], 1)
+    theirs = [card(big)] + [card(SPROUT)] * bench + [card(r) for r in their_bench]
+    t = Table(ZONES, [[card(user), *map(card, hand)] + [card(FIRE)] * 3, theirs], ["A", "B"], 1)
     a, *held = t.zone(0, "deck")[:1 + len(hand)]
     t.move(a, "active")
     for x in held:
         t.move(x, "hand")
     t.draw(0, 3, src="deck", dst="prizes")
-    d, *sprigs = t.zone(1, "deck")
+    d, *benched = t.zone(1, "deck")
     t.move(d, "active")
-    for x in sprigs:
+    for x in benched:
         t.move(x, "bench")
     t.turn = 3
-    return t, Match(t, {r["id"]: r for r in (BOUQUET, GRASS, FIRE, big, SPROUT)}), a, d, sprigs
+    return t, Match(t, {r["id"]: r for r in (user, GRASS, FIRE, big, SPROUT, *their_bench)}), a, d, benched
 
 
-def test_bouquet_magic_discards_a_grass_energy_and_puts_3_counters_on_a_benched_pokemon():
-    """ptcg#73: Bouquet Magic (Meowscarada ex sv02-015): the AI Knocks Out the one it can."""
+def ability_option(mt, a, i=0):
+    """`a`'s `i`th Ability as a move on seat 0's turn."""
+    return next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:{i}")
+
+
+def test_bouquet_magic_ai_discards_a_grass_energy_and_knocks_out_the_benched_pokemon_it_can():
+    """ptcg#73: Bouquet Magic (Meowscarada ex sv02-015)."""
     t, mt, a, d, (s1, s2) = bouquet_table()
     t.mark(s2, 40)
-    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    opt = ability_option(mt, a)
     assert "off" not in opt and "report" not in opt
     mt.use_abilities(0)
     assert [mt.name(x) for x in t.zone(0, "discard")] == ["Grass Energy"]
@@ -1823,8 +1842,30 @@ def test_bouquet_magic_discards_a_grass_energy_and_puts_3_counters_on_a_benched_
     assert f"A puts 3 damage counters on {mt.name(s2)}." in logs(t)
 
 
+def test_counters_on_ai_takes_the_knock_out_worth_most_prize_cards_else_the_nearest_one():
+    ex = {**mon("Small ex", 30), "id": "t-small-ex"}
+    t, mt, a, d, (s1, small_ex) = bouquet_table(bench=1, their_bench=(ex,))
+    m = trainers.ability_plan(BOUQUET, 0)[-1][1]
+    assert trainers.counter_picks(mt, 0, m) == [small_ex]                      # both Knocked Out: the ex gives 2 Prize cards
+    t, mt, a, d, (s1, s2) = bouquet_table()
+    t.mark(s1, 10)
+    assert trainers.counter_picks(mt, 0, m) == [s1]                            # no Knock Out: the least HP left
+
+
+def test_counters_on_2_asks_a_person_twice_and_not_for_the_same_pokemon():
+    two = counters_on_ability("Two", "Once during your turn, you may put 2 damage counters on 2 of your opponent's Pokémon.")
+    t, mt, a, d, (s1, s2) = bouquet_table(user=two)
+    t.humans, t.choices = {0}, [f"onto:{s1.uid}"]
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert t.pending["prompt"] == "Choose your opponent's Pokémon to put 2 damage counters on (2 of 2)"
+    assert [o["id"] for o in t.pending["options"]] == [f"onto:{d.uid}", f"onto:{s2.uid}"]
+    t, mt, a, d, (s1, s2) = bouquet_table(user=two)
+    mt.use_abilities(0)
+    assert sorted(x.marks for x in (d, s1, s2)) == [0, 20, 20]
+
+
 def test_bouquet_magic_asks_a_person_which_benched_pokemon_in_a_dialog():
-    from card_deck_tester.battle import Pending
     t, mt, a, d, (s1, s2) = bouquet_table()
     grass, = t.zone(0, "hand")
     t.humans, t.choices = {0}, [f"take:{grass.uid}"]                           # the cost first: the Grass Energy to discard
@@ -1841,38 +1882,72 @@ def test_bouquet_magic_asks_a_person_which_benched_pokemon_in_a_dialog():
 
 def test_bouquet_magic_is_greyed_with_no_grass_energy_in_hand_or_no_benched_pokemon():
     t, mt, a, d, _ = bouquet_table(hand=(FIRE,))
-    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
-    assert opt["off"].startswith("Needs a Basic {G} Energy card in your hand")
+    assert ability_option(mt, a)["off"].startswith("Needs a Basic {G} Energy card in your hand")
     t, mt, a, d, _ = bouquet_table(bench=0)
-    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
-    assert opt["off"] == "Your opponent has no Benched Pokémon"
+    assert ability_option(mt, a)["off"] == "Your opponent has no Benched Pokémon"
 
 
-def test_cursed_blast_knocks_out_its_user_and_the_ai_uses_it_only_for_a_better_knock_out():
-    """Cursed Blast (Dusknoir sv06.5-020): 13 counters on 1 of their Pokémon, then Dusknoir is Knocked Out (their Prize card)."""
-    blast = {**BOUQUET, "id": "t-dusknoir", "name": "Dusknoir", "abilities": [{"type": "Ability", "name": "Cursed Blast", "effect":
-             "Once during your turn, you may put 13 damage counters on 1 of your opponent's Pokémon. If you use this Ability, this "
-             "Pokémon is Knocked Out."}]}
-    big, ex = mon("Big", 300), {**mon("Big ex", 130), "id": "t-big-ex", "name": "Big ex"}
+def test_counters_on_any_of_their_pokemon_is_never_greyed_while_they_have_an_active():
+    anyone = counters_on_ability("Anyone", "Once during your turn, you may put 2 damage counters on 1 of your opponent's Pokémon.")
+    t, mt, a, d, _ = bouquet_table(bench=0, user=anyone)
+    assert "off" not in ability_option(mt, a)
+    m = trainers.ability_plan(anyone, 0)[-1][1]
+    assert trainers.CAN_WHY[trainers.do_counters_on](m) == "Your opponent has no Pokémon in play"
+
+
+CURSED_BLAST = {**BOUQUET, "id": "t-dusknoir", "name": "Dusknoir", "abilities": [{"type": "Ability", "name": "Cursed Blast", "effect":
+                "Once during your turn, you may put 13 damage counters on 1 of your opponent's Pokémon. If you use this Ability, this "
+                "Pokémon is Knocked Out."}]}
+BIG_EX = {**mon("Big ex", 130), "id": "t-big-ex"}
+
+
+def blast_table(their_bench=(BIG_EX,), their_prizes=3, humans=()):
+    """Seat 0: Dusknoir (Cursed Blast) Active, Spare Benched, 3 Prize cards; seat 1: Big (300 HP) Active, `their_bench`
+    Benched, `their_prizes` Prize cards."""
+    big, spare = mon("Big", 300), mon("Spare")
     card = lambda r: Card(r["id"], r["name"], "pokemon")
-    t = Table(ZONES, [[card(blast), card(mon("Spare"))] + [card(FIRE)] * 3, [card(big), card(ex)] + [card(FIRE)] * 3], ["A", "B"], 1)
-    mt = Match(t, {r["id"]: r for r in (blast, mon("Spare"), big, ex, FIRE)})
-    a, spare = t.zone(0, "deck")[:2]
-    t.move(a, "active"); t.move(spare, "bench"); t.draw(0, 3, src="deck", dst="prizes")
-    d, e = t.zone(1, "deck")[:2]
-    t.move(d, "active"); t.move(e, "bench"); t.draw(1, 3, src="deck", dst="prizes")
-    t.turn = 3
+    t = Table(ZONES, [[card(CURSED_BLAST), card(spare)] + [card(FIRE)] * 3,
+                      [card(big), *map(card, their_bench)] + [card(FIRE)] * their_prizes], ["A", "B"], 1)
+    a, s = t.zone(0, "deck")[:2]
+    t.move(a, "active")
+    t.move(s, "bench")
+    t.draw(0, 3, src="deck", dst="prizes")
+    d, *benched = t.zone(1, "deck")[:1 + len(their_bench)]
+    t.move(d, "active")
+    for x in benched:
+        t.move(x, "bench")
+    t.draw(1, their_prizes, src="deck", dst="prizes")
+    t.turn, t.humans = 3, set(humans)
+    return t, Match(t, {r["id"]: r for r in (CURSED_BLAST, spare, big, FIRE, *their_bench)}), a, s, benched
+
+
+def test_cursed_blast_knocks_out_dusknoir_after_its_counters_so_the_opponent_takes_its_prize_card():
+    """Cursed Blast (Dusknoir sv06.5-020)"""
+    t, mt, a, spare, (e,) = blast_table()
     mt.use_abilities(0)
     assert e.zone == "discard" and len(t.zone(0, "prizes")) == 1      # Big ex (2 Prize cards) Knocked Out
     assert a.zone == "discard" and len(t.zone(1, "prizes")) == 2 and t.zone(0, "active") == [spare]   # Dusknoir too: B's Prize card
-    t2 = Table(ZONES, [[card(blast), card(mon("Spare"))] + [card(FIRE)] * 3, [card(big)] + [card(FIRE)] * 3], ["A", "B"], 1)
-    mt2 = Match(t2, {r["id"]: r for r in (blast, mon("Spare"), big, FIRE)})
-    a2, spare2 = t2.zone(0, "deck")[:2]
-    t2.move(a2, "active"); t2.move(spare2, "bench"); t2.draw(0, 3, src="deck", dst="prizes")
-    t2.move(t2.zone(1, "deck")[0], "active"); t2.draw(1, 3, src="deck", dst="prizes")
-    t2.turn = 3
-    mt2.use_abilities(0)
-    assert a2.zone == "active"                                         # no Knock Out to gain: not worth Dusknoir
+
+
+def test_cursed_blast_ai_skips_it_with_no_knock_out_since_it_only_gives_away_a_prize_card():
+    t, mt, a, spare, _ = blast_table(their_bench=())
+    mt.use_abilities(0)
+    assert a.zone == "active"
+
+
+def test_cursed_blast_knocks_out_dusknoir_for_a_person_too():
+    t, mt, a, spare, (e,) = blast_table(humans=[0])
+    t.choices = [f"onto:{e.uid}", f"active:{spare.uid}"]                # then Spare to the Active Spot
+    trainers.use_ability(mt, 0, a, 0)
+    assert e.zone == "discard" and a.zone == "discard" and len(t.zone(1, "prizes")) == 2 and t.zone(0, "active") == [spare]
+
+
+def test_cursed_blast_taking_the_last_prize_cards_wins_before_dusknoir_is_knocked_out():
+    """The game is over once its counters take A's last Prize cards: B takes none for Dusknoir."""
+    t, mt, a, spare, (e,) = blast_table(their_prizes=1)
+    t.draw(0, 1, src="prizes", dst="hand")                           # A on 2 Prize cards: Big ex's 2 are its last
+    mt.use_abilities(0)
+    assert t.winner == 0 and a.zone == "active" and len(t.zone(1, "prizes")) == 1
 
 
 def test_voltaic_chain_counts_lightning_energy_on_all_your_ionos_pokemon():
@@ -2060,6 +2135,9 @@ def test_defiant_horn_fires_as_it_evolves():
     bench = DEFIANT_HORN.replace("to evolve 1 of your Pokémon", "onto your Bench").replace("switch in 1 of your opponent's Benched Pokémon to the Active Spot", "draw 2 cards")
     assert trainers.trigger_plan({"id": "y", "abilities": [{"name": "B", "effect": bench}]}, 0)[0] == "bench"
     assert trainers.trigger_plan({"id": "z", "abilities": [{"name": "B", "effect": bench.replace("draw 2 cards", "fly to the moon")}]}, 0) is None
+    sneaky = "When you play this Pokémon from your hand to evolve 1 of your Pokémon, you may put 2 damage counters on 1 of your opponent's Pokémon."
+    how, pl = trainers.trigger_plan({"id": "g1-31", "abilities": [{"name": "Sneaky Bite", "effect": sneaky}]}, 0)   # Golbat g1-31
+    assert how == "evolve" and [do for (_, _, do, _), _ in pl] == [trainers.do_counters_on]
 
     t, mt, h, big, small = horn_table(())
     assert not any(o["id"].startswith("ability:") for o in mt.turn_options(0, False, False))

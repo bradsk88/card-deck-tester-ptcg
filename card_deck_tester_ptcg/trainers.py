@@ -315,6 +315,18 @@ def their_mover_worth(mt, p, m, card):
     return pl[3] if pl and pl[3] > 0 else None
 
 
+def onto_option(mt, y):
+    """A dialog pick of the other side's `y` to put damage counters on."""
+    return {"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True}
+
+
+def ask_counter_count(mt, p, src, most):
+    """How many of `src`'s damage counters (1 to `most`) a person moves, picked in a dialog."""
+    c = mt.t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
+                    [{"id": f"n:{i}", "label": mt.plural(i, "damage counter"), "uids": [], "pick": True} for i in range(most, 0, -1)])
+    return int(c.split(":")[1])
+
+
 def pick_their_move(mt, p, m, src):
     """(from, how many, onto) a person picks for moving damage counters between the other side's Pokémon; `src` the AI's
     from, offered first."""
@@ -325,11 +337,9 @@ def pick_their_move(mt, p, m, src):
     most = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
     k = most
     if m.group(1) and most > 1:
-        c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
-                     [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": [], "pick": True} for i in range(most, 0, -1)])
-        k = int(c.split(":")[1])
+        k = ask_counter_count(mt, p, src, most)
     c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
-                 [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True} for y in theirs if y is not src])
+                 [onto_option(mt, y) for y in theirs if y is not src])
     return src, k, t.pieces[int(c.split(":")[1])]
 
 
@@ -343,65 +353,6 @@ def do_their_mover(mt, p, m, card):
         t.mark(dst, dst.marks + 10 * k, source=src)
     if dst.marks >= mt.hp(dst):
         mt.knock_out(p, dst)
-
-
-def counter_targets(mt, p, m):
-    """The other side's Pokémon 'put N damage counters on 1 of your opponent's (Benched) Pokémon' may pick from."""
-    o = 1 - p
-    return list(mt.t.zone(o, "bench") if m.group(3) else mt.t.zone(o, "active") + mt.t.zone(o, "bench"))
-
-
-def counter_picks(mt, p, m):
-    """The AI's targets: those the counters Knock Out first (most Prizes), then those nearest a Knock Out."""
-    from .battle import prize_value
-    per = num(m.group(1))
-    left = lambda y: mt.hp(y) - y.marks
-    knocks = lambda y: 10 * per >= left(y)
-    ranked = sorted(counter_targets(mt, p, m), key=lambda y: (knocks(y), prize_value(mt.raw(y)) if knocks(y) else 0, -left(y)), reverse=True)
-    return ranked[:int(m.group(2))]
-
-
-def counters_on_worth(mt, p, m, card):
-    from .battle import prize_value
-    picks = counter_picks(mt, p, m)
-    if not picks:
-        return None
-    per = num(m.group(1))
-    return sum(3.0 * prize_value(mt.raw(y)) if 10 * per >= mt.hp(y) - y.marks else 0.3 * per for y in picks)
-
-
-def do_counters_on(mt, p, m, card):
-    """'Put N damage counters on 1 of your opponent's (Benched) Pokémon' (Bouquet Magic, Meowscarada ex sv02-015): a person
-    picks each one in a dialog, the AI as counter_picks; a Pokémon they Knock Out gives `p` Prize cards."""
-    t, per, many = mt.t, num(m.group(1)), int(m.group(2))
-    pool, picks = counter_targets(mt, p, m), counter_picks(mt, p, m)
-    if p in t.humans:
-        picks = []
-        while len(picks) < min(many, len(pool)):
-            c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(per, 'damage counter')} on"
-                            + (f" ({len(picks) + 1} of {many})" if many > 1 else ""),
-                         [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True}
-                          for y in pool if y not in picks])
-            picks.append(t.pieces[int(c.split(":")[1])])
-    with t.step(f"{t.names[p]} puts {mt.plural(per, 'damage counter')} on {', '.join(mt.name(y) for y in picks)}.", p):
-        for y in picks:
-            t.mark(y, y.marks + 10 * per, source=card)
-    for y in picks:
-        if y.zone in ("active", "bench") and y.marks >= mt.hp(y) and mt.knock_out(p, y):
-            return
-
-
-def self_ko_worth(mt, p, m, card):
-    """'If you use this Ability, this Pokémon is Knocked Out': the Prize cards it gives away, and the Pokémon itself."""
-    from .battle import prize_value
-    return -3.0 * prize_value(mt.raw(card)) - 1.0
-
-
-def do_self_ko(mt, p, m, card):
-    """'If you use this Ability, this Pokémon is Knocked Out' (Cursed Blast, Dusknoir sv06.5-020): the other side takes its
-    Prize cards."""
-    if card.zone in ("active", "bench"):
-        mt.knock_out(1 - p, card)
 
 
 def mover_worth(mt, p, m, card):
@@ -420,21 +371,84 @@ def do_mover(mt, p, m, card):
         mine = [y for y in t.zone(p, "active") + t.zone(p, "bench") if y.marks > 0]
         src = pick_in_play(mt, p, mine, "Choose your Pokémon to move damage counters from", "Move from", src)
         most = min(int(m.group(1)), src.marks // 10)
-        if most > 1:
-            c = t.choose(p, f"How many damage counters to move from {mt.name(src)}?",
-                         [{"id": f"n:{i}", "label": f"{mt.plural(i, 'damage counter')}", "uids": [], "pick": True} for i in range(most, 0, -1)])
-            k = int(c.split(":")[1])
-        else:
-            k = most
+        k = ask_counter_count(mt, p, src, most) if most > 1 else most
         theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
         c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
-                     [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True} for y in theirs])
+                     [onto_option(mt, y) for y in theirs])
         dst = t.pieces[int(c.split(":")[1])]
     with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
         t.mark(src, src.marks - 10 * k)
         t.mark(dst, dst.marks + 10 * k, source=src)
     if dst.marks >= mt.hp(dst):
         mt.knock_out(p, dst)
+
+
+def counter_targets(mt, p, m):
+    """The other side's Pokémon 'put N damage counters on 1 to 3 of your opponent's (Benched) Pokémon' may pick from."""
+    o = 1 - p
+    return list(mt.t.zone(o, "bench") if m.group(3) else mt.t.zone(o, "active") + mt.t.zone(o, "bench"))
+
+
+def counters_knock_out(mt, y, per):
+    """Whether `per` more damage counters Knock `y` Out."""
+    return y.marks + 10 * per >= mt.hp(y)
+
+
+def rank_counter_targets(mt, pool, per):
+    """`pool` best first for the AI to put `per` damage counters on each: those they Knock Out first (most Prize cards),
+    then those nearest a Knock Out."""
+    from .battle import prize_value
+
+    def rank(y):
+        knocks = counters_knock_out(mt, y, per)
+        return knocks, prize_value(mt.raw(y)) if knocks else 0, y.marks - mt.hp(y)
+    return sorted(pool, key=rank, reverse=True)
+
+
+def knock_out_marked(mt, p, picks):
+    """Knock Out each of `picks` (the other side's, still in play) whose damage counters reach its HP; `p` takes the Prize
+    cards. -> True if the game ended."""
+    return any(y.zone in ("active", "bench") and y.marks >= mt.hp(y) and mt.knock_out(p, y) for y in picks)
+
+
+def counter_picks(mt, p, m):
+    """The AI's targets for 'put N damage counters on 1 to 3 of your opponent's (Benched) Pokémon'."""
+    return rank_counter_targets(mt, counter_targets(mt, p, m), num(m.group(1)))[:int(m.group(2))]
+
+
+def ask_counter_targets(mt, p, pool, per, many):
+    """The `many` of `pool` (fewer if it has fewer) a person picks one by one in a dialog to put `per` damage counters on."""
+    picks = []
+    while len(picks) < min(many, len(pool)):
+        c = mt.t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(per, 'damage counter')} on"
+                           + (f" ({len(picks) + 1} of {many})" if many > 1 else ""),
+                        [onto_option(mt, y) for y in pool if y not in picks])
+        picks.append(mt.t.pieces[int(c.split(":")[1])])
+    return picks
+
+
+def counters_on_worth(mt, p, m, card):
+    from .battle import prize_value
+    picks = counter_picks(mt, p, m)
+    if not picks:
+        return None
+    per = num(m.group(1))
+    return sum(3.0 * prize_value(mt.raw(y)) if counters_knock_out(mt, y, per) else 0.3 * per for y in picks)
+
+
+def do_counters_on(mt, p, m, card):
+    """'Put N damage counters on 1 to 3 of your opponent's (Benched) Pokémon' (Bouquet Magic, Meowscarada ex sv02-015;
+    Cursed Blast, Dusknoir sv06.5-020): a person picks each one in a dialog, the AI as counter_picks; a Pokémon they Knock
+    Out gives `p` Prize cards."""
+    t, per = mt.t, num(m.group(1))
+    if p in t.humans:
+        picks = ask_counter_targets(mt, p, counter_targets(mt, p, m), per, int(m.group(2)))
+    else:
+        picks = counter_picks(mt, p, m)
+    with t.step(f"{t.names[p]} puts {mt.plural(per, 'damage counter')} on {', '.join(mt.name(y) for y in picks)}.", p):
+        for y in picks:
+            t.mark(y, y.marks + 10 * per, source=card)
+    knock_out_marked(mt, p, picks)
 
 
 def until_n(mt, p, m):
@@ -1157,6 +1171,19 @@ def do_self_damage(mt, p, m, card):
         t.mark(card, card.marks + 10 * n)
 
 
+def self_ko_worth(mt, p, m, card):
+    """'If you use this Ability, this Pokémon is Knocked Out': the Prize cards it gives away, and the Pokémon itself."""
+    from .battle import prize_value
+    return -3.0 * prize_value(mt.raw(card)) - 1.0
+
+
+def do_self_ko(mt, p, m, card):
+    """'If you use this Ability, this Pokémon is Knocked Out' (Cursed Blast, Dusknoir sv06.5-020): the other side takes its
+    Prize cards; not once the Ability's damage counters have ended the game."""
+    if mt.t.winner is None and card.zone in ("active", "bench"):
+        mt.knock_out(1 - p, card)
+
+
 def played_this_turn(mt, p, m, card):
     return (p, m.group(1)) in getattr(mt, "played_now", {}).get(mt.t.turn, set())
 
@@ -1470,8 +1497,8 @@ def ability_plan(raw, i):
     return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + body})
 
 
-TRIGGER = re.compile(r"When you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench)(?: during your turn)?, you may (\w)(.*)",
-                     re.S)
+TRIGGER = re.compile(r"When you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench)"
+                     r"(?: during your turn)?, you may (\w)(.*)", re.S)
 
 
 def trigger_plan(raw, i):
@@ -1515,7 +1542,7 @@ CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), 
 # Why the rule stops it, shown on the greyed move
 CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters",
            do_their_mover: lambda m: "None of your opponent's Pokémon has damage counters",
-           do_counters_on: lambda m: "Your opponent has no Benched Pokémon",
+           do_counters_on: lambda m: "Your opponent has no Benched Pokémon" if m.group(3) else "Your opponent has no Pokémon in play",
            do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in",
            do_escape_rope: lambda m: "Neither player has a Benched Pokémon",

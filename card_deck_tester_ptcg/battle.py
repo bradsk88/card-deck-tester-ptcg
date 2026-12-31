@@ -1255,9 +1255,7 @@ class Match:
                 continue
             many, per = (int(m.group(1)), int(m.group(2))) if m.group(1) else (int(m.group(4)), int(m.group(3)))
             pool = list(t.zone(o, "bench") if m.group(1) else t.zone(o, "active") + t.zone(o, "bench"))
-            left = lambda y: self.hp(y) - y.marks
-            ranked = sorted(pool, key=lambda y: (10 * per >= left(y), prize_value(self.raw(y)) if 10 * per >= left(y) else 0, -left(y)), reverse=True)
-            picks = ranked[:many]
+            picks = trainers.rank_counter_targets(self, pool, per)[:many]
             if p in t.humans and pool:
                 picks = []
                 while len(picks) < min(many, len(pool)):
@@ -1275,9 +1273,8 @@ class Match:
                         f"{', '.join(self.name(y) for y in picks)}.", p):
                 for y in picks:
                     t.mark(y, y.marks + 10 * per, source=x)    # flies from the Pokémon whose Ability it is
-            for y in picks:
-                if y.zone in ("active", "bench") and y.marks >= self.hp(y) and self.knock_out(p, y):
-                    return True
+            if trainers.knock_out_marked(self, p, picks):
+                return True
         return False
 
     def evolve(self, p):
