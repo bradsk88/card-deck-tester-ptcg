@@ -1786,6 +1786,95 @@ def test_adrena_brain_asks_a_person_how_many_and_onto_which():
     assert a2.marks == 30 and d2.marks == 20
 
 
+BOUQUET = {**mon("Meowscarada ex", 310, "Stage2", types=("Grass",)), "id": "t-meowscarada", "abilities": [{"type": "Ability",
+           "name": "Bouquet Magic", "effect": "You must discard a Basic {G} Energy card from your hand in order to use this Ability. "
+                                              "Once during your turn, you may put 3 damage counters on 1 of your opponent's Benched Pokémon."}]}
+GRASS = {**energy("Grass"), "id": "Grass Energy"}
+
+
+def bouquet_table(hand=(GRASS,), bench=2):
+    """Seat 0: Meowscarada ex Active, `hand` in hand, 3 Prize cards; seat 1: Big (300 HP) Active, `bench` Sprig (60 HP) Benched."""
+    big = mon("Big", 300)
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(BOUQUET), *map(card, hand)] + [card(FIRE)] * 3, [card(big)] + [card(SPROUT)] * bench], ["A", "B"], 1)
+    a, *held = t.zone(0, "deck")[:1 + len(hand)]
+    t.move(a, "active")
+    for x in held:
+        t.move(x, "hand")
+    t.draw(0, 3, src="deck", dst="prizes")
+    d, *sprigs = t.zone(1, "deck")
+    t.move(d, "active")
+    for x in sprigs:
+        t.move(x, "bench")
+    t.turn = 3
+    return t, Match(t, {r["id"]: r for r in (BOUQUET, GRASS, FIRE, big, SPROUT)}), a, d, sprigs
+
+
+def test_bouquet_magic_discards_a_grass_energy_and_puts_3_counters_on_a_benched_pokemon():
+    """ptcg#73: Bouquet Magic (Meowscarada ex sv02-015): the AI Knocks Out the one it can."""
+    t, mt, a, d, (s1, s2) = bouquet_table()
+    t.mark(s2, 40)
+    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert "off" not in opt and "report" not in opt
+    mt.use_abilities(0)
+    assert [mt.name(x) for x in t.zone(0, "discard")] == ["Grass Energy"]
+    assert s1.marks == 0 and s2.zone == "discard" and d.marks == 0
+    assert len(t.zone(0, "prizes")) == 2 and [mt.name(x) for x in t.zone(0, "hand")] == ["Fire Energy"]   # its Prize card
+    assert f"A puts 3 damage counters on {mt.name(s2)}." in logs(t)
+
+
+def test_bouquet_magic_asks_a_person_which_benched_pokemon_in_a_dialog():
+    from card_deck_tester.battle import Pending
+    t, mt, a, d, (s1, s2) = bouquet_table()
+    grass, = t.zone(0, "hand")
+    t.humans, t.choices = {0}, [f"take:{grass.uid}"]                           # the cost first: the Grass Energy to discard
+    with pytest.raises(Pending):
+        trainers.use_ability(mt, 0, a, 0)
+    assert t.pending["prompt"] == "Choose your opponent's Pokémon to put 3 damage counters on"
+    assert [o["id"] for o in t.pending["options"]] == [f"onto:{s1.uid}", f"onto:{s2.uid}"] and all(o["pick"] for o in t.pending["options"])
+    t, mt, a, d, (s1, s2) = bouquet_table()
+    grass, = t.zone(0, "hand")
+    t.humans, t.choices = {0}, [f"take:{grass.uid}", f"onto:{s2.uid}"]
+    trainers.use_ability(mt, 0, a, 0)
+    assert s2.marks == 30 and s1.marks == 0 and grass.zone == "discard"
+
+
+def test_bouquet_magic_is_greyed_with_no_grass_energy_in_hand_or_no_benched_pokemon():
+    t, mt, a, d, _ = bouquet_table(hand=(FIRE,))
+    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert opt["off"].startswith("Needs a Basic {G} Energy card in your hand")
+    t, mt, a, d, _ = bouquet_table(bench=0)
+    opt = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{a.uid}:0")
+    assert opt["off"] == "Your opponent has no Benched Pokémon"
+
+
+def test_cursed_blast_knocks_out_its_user_and_the_ai_uses_it_only_for_a_better_knock_out():
+    """Cursed Blast (Dusknoir sv06.5-020): 13 counters on 1 of their Pokémon, then Dusknoir is Knocked Out (their Prize card)."""
+    blast = {**BOUQUET, "id": "t-dusknoir", "name": "Dusknoir", "abilities": [{"type": "Ability", "name": "Cursed Blast", "effect":
+             "Once during your turn, you may put 13 damage counters on 1 of your opponent's Pokémon. If you use this Ability, this "
+             "Pokémon is Knocked Out."}]}
+    big, ex = mon("Big", 300), {**mon("Big ex", 130), "id": "t-big-ex", "name": "Big ex"}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(blast), card(mon("Spare"))] + [card(FIRE)] * 3, [card(big), card(ex)] + [card(FIRE)] * 3], ["A", "B"], 1)
+    mt = Match(t, {r["id"]: r for r in (blast, mon("Spare"), big, ex, FIRE)})
+    a, spare = t.zone(0, "deck")[:2]
+    t.move(a, "active"); t.move(spare, "bench"); t.draw(0, 3, src="deck", dst="prizes")
+    d, e = t.zone(1, "deck")[:2]
+    t.move(d, "active"); t.move(e, "bench"); t.draw(1, 3, src="deck", dst="prizes")
+    t.turn = 3
+    mt.use_abilities(0)
+    assert e.zone == "discard" and len(t.zone(0, "prizes")) == 1      # Big ex (2 Prize cards) Knocked Out
+    assert a.zone == "discard" and len(t.zone(1, "prizes")) == 2 and t.zone(0, "active") == [spare]   # Dusknoir too: B's Prize card
+    t2 = Table(ZONES, [[card(blast), card(mon("Spare"))] + [card(FIRE)] * 3, [card(big)] + [card(FIRE)] * 3], ["A", "B"], 1)
+    mt2 = Match(t2, {r["id"]: r for r in (blast, mon("Spare"), big, FIRE)})
+    a2, spare2 = t2.zone(0, "deck")[:2]
+    t2.move(a2, "active"); t2.move(spare2, "bench"); t2.draw(0, 3, src="deck", dst="prizes")
+    t2.move(t2.zone(1, "deck")[0], "active"); t2.draw(1, 3, src="deck", dst="prizes")
+    t2.turn = 3
+    mt2.use_abilities(0)
+    assert a2.zone == "active"                                         # no Knock Out to gain: not worth Dusknoir
+
+
 def test_voltaic_chain_counts_lightning_energy_on_all_your_ionos_pokemon():
     """ptcg#19: Voltaic Chain (Iono's Voltorb sv09-047, +60 attacks' wording): 20 more for each {L} Energy on your Iono's Pokémon."""
     atk = {"name": "Voltaic Chain", "cost": ["Lightning"], "damage": "20+",

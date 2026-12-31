@@ -345,6 +345,65 @@ def do_their_mover(mt, p, m, card):
         mt.knock_out(p, dst)
 
 
+def counter_targets(mt, p, m):
+    """The other side's Pokémon 'put N damage counters on 1 of your opponent's (Benched) Pokémon' may pick from."""
+    o = 1 - p
+    return list(mt.t.zone(o, "bench") if m.group(3) else mt.t.zone(o, "active") + mt.t.zone(o, "bench"))
+
+
+def counter_picks(mt, p, m):
+    """The AI's targets: those the counters Knock Out first (most Prizes), then those nearest a Knock Out."""
+    from .battle import prize_value
+    per = num(m.group(1))
+    left = lambda y: mt.hp(y) - y.marks
+    knocks = lambda y: 10 * per >= left(y)
+    ranked = sorted(counter_targets(mt, p, m), key=lambda y: (knocks(y), prize_value(mt.raw(y)) if knocks(y) else 0, -left(y)), reverse=True)
+    return ranked[:int(m.group(2))]
+
+
+def counters_on_worth(mt, p, m, card):
+    from .battle import prize_value
+    picks = counter_picks(mt, p, m)
+    if not picks:
+        return None
+    per = num(m.group(1))
+    return sum(3.0 * prize_value(mt.raw(y)) if 10 * per >= mt.hp(y) - y.marks else 0.3 * per for y in picks)
+
+
+def do_counters_on(mt, p, m, card):
+    """'Put N damage counters on 1 of your opponent's (Benched) Pokémon' (Bouquet Magic, Meowscarada ex sv02-015): a person
+    picks each one in a dialog, the AI as counter_picks; a Pokémon they Knock Out gives `p` Prize cards."""
+    t, per, many = mt.t, num(m.group(1)), int(m.group(2))
+    pool, picks = counter_targets(mt, p, m), counter_picks(mt, p, m)
+    if p in t.humans:
+        picks = []
+        while len(picks) < min(many, len(pool)):
+            c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(per, 'damage counter')} on"
+                            + (f" ({len(picks) + 1} of {many})" if many > 1 else ""),
+                         [{"id": f"onto:{y.uid}", "label": f"Onto {mt.name(y)}", "short": "Put them here", "uids": [y.uid], "pick": True}
+                          for y in pool if y not in picks])
+            picks.append(t.pieces[int(c.split(":")[1])])
+    with t.step(f"{t.names[p]} puts {mt.plural(per, 'damage counter')} on {', '.join(mt.name(y) for y in picks)}.", p):
+        for y in picks:
+            t.mark(y, y.marks + 10 * per, source=card)
+    for y in picks:
+        if y.zone in ("active", "bench") and y.marks >= mt.hp(y) and mt.knock_out(p, y):
+            return
+
+
+def self_ko_worth(mt, p, m, card):
+    """'If you use this Ability, this Pokémon is Knocked Out': the Prize cards it gives away, and the Pokémon itself."""
+    from .battle import prize_value
+    return -3.0 * prize_value(mt.raw(card)) - 1.0
+
+
+def do_self_ko(mt, p, m, card):
+    """'If you use this Ability, this Pokémon is Knocked Out' (Cursed Blast, Dusknoir sv06.5-020): the other side takes its
+    Prize cards."""
+    if card.zone in ("active", "bench"):
+        mt.knock_out(1 - p, card)
+
+
 def mover_worth(mt, p, m, card):
     from .battle import prize_value
     pl = mover_plan(mt, p, m)
@@ -1165,6 +1224,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"Move up to (\d+) damage counters from 1 of your Pokémon to 1 of your opponent's Pokémon\.", mover_worth, do_mover, False),
     (r"Move (up to )?(\d+) damage counters? from 1 of your opponent['’]s Pokémon to another of (?:their|his or her|your opponent['’]s) Pokémon\.",
      their_mover_worth, do_their_mover, False),     # Painful Spoons (Radiant Alakazam swsh12-059, ptcg#69)
+    (r"Put (\d+|a) damage counters? on (1|2|3) of your opponent['’]s (Benched )?Pokémon\.", counters_on_worth, do_counters_on, False),
+    (r"If you use this Ability, this Pokémon is Knocked Out\.", self_ko_worth, do_self_ko, False),
     (r"Put (\d+|a) damage counters? on this Pokémon\.", lambda mt, p, m, c: -num(m.group(1)) / 4 if self_damage_can(mt, p, m, c) else None,
      do_self_damage, False),                   # an Ability's "put N damage counters on this Pokémon. If you do, ..."
     *[(pat, lambda mt, p, m, c, test=test: 0.0 if test(mt, p, m, c) else None, do, False) for pat, test, _, do in CONDS],
@@ -1409,7 +1470,8 @@ def ability_plan(raw, i):
     return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + body})
 
 
-TRIGGER = re.compile(r"When you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench) during your turn, you may (\w)(.*)", re.S)
+TRIGGER = re.compile(r"When you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench)(?: during your turn)?, you may (\w)(.*)",
+                     re.S)
 
 
 def trigger_plan(raw, i):
@@ -1442,6 +1504,7 @@ CHOSEN_FOR_YOU = {}
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
 CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
        do_their_mover: lambda mt, p, m, card: their_mover_plan(mt, p, m) is not None,
+       do_counters_on: lambda mt, p, m, card: bool(counter_targets(mt, p, m)),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can,
        do_escape_rope: escape_rope_can,
@@ -1452,6 +1515,7 @@ CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), 
 # Why the rule stops it, shown on the greyed move
 CAN_WHY = {do_need_energy: lambda m: f"Needs a {{{m.group(1)}}} Energy attached", do_mover: lambda m: "None of your Pokémon has damage counters",
            do_their_mover: lambda m: "None of your opponent's Pokémon has damage counters",
+           do_counters_on: lambda m: "Your opponent has no Benched Pokémon",
            do_ability_cost: lambda m: f"Needs {m.group(1)} {m.group(2)} {'in your hand' if m.group(3) == 'your hand' else 'attached'} to discard",
            do_until: lambda m: f"You already have {m.group(1)} or more cards in your hand", do_switch: lambda m: "No Benched Pokémon to switch in",
            do_escape_rope: lambda m: "Neither player has a Benched Pokémon",
