@@ -1260,9 +1260,40 @@ RUINS = trainer("Risky Ruins", "Stadium", "Whenever any player puts a Basic non-
                 "2 damage counters on that Pokémon.")
 
 
-def test_bench_toll_stadium_wordings():
-    """ptcg#71: Gapejaw Bog (swsh10-142) and its siblings: which Basic Pokémon put onto a Bench take how many counters."""
-    from card_deck_tester_ptcg import trainers
+def stadium_table(stadium, mine=(), theirs=(), prizes=2):
+    """Turn 3, Stadium `stadium` in play (A's): A holds `mine`, B holds `theirs` and has `prizes` Prize cards; both have a
+    300-HP Active."""
+    big = mon("Big", 300)
+    raws = {r["id"]: r for r in (big, stadium, *mine, *theirs)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(big), card(stadium), *map(card, mine)], [card(big), *map(card, theirs)] + [card(big)] * prizes],
+              ["A", "B"], 1)
+    t.move(t.zone(0, "deck")[0], "active"); t.move(t.zone(1, "deck")[0], "active")
+    t.turn = 3
+    mt = Match(t, raws)
+    mt.play_stadium(0, t.zone(0, "deck")[0])
+    for x in list(t.zone(0, "deck")):
+        t.move(x, "hand")
+    held = list(t.zone(1, "deck"))
+    for x in held[:len(theirs)]:
+        t.move(x, "hand")
+    for x in held[len(theirs):]:
+        t.move(x, "prizes")
+    return t, mt
+
+
+def play_trainer(mt, p, raw, card):
+    """`p` plays the Trainer `raw`'s effects, `card` standing in for the card played."""
+    for (_, _, do, _), m in trainers.plan(raw):
+        do(mt, p, m, card)
+
+
+def marks_ops(t):
+    return [o for st in t.steps for o in st["ops"] if o["op"] == "marks"]
+
+
+def test_stadiums_that_damage_benched_basics_hit_only_the_basics_their_wording_names():
+    """ptcg#71: Gapejaw Bog (swsh10-142) and its siblings."""
     old = "This card stays in play when you play it. Discard this card if another Stadium card comes into play. If another card " \
           "with the same name is in play, you can't play this card. "
     magma = trainer("Team Magma's Secret Base", "Stadium", "Whenever any player puts a Basic Pokémon (except for Team Magma Pokémon) "
@@ -1273,56 +1304,84 @@ def test_bench_toll_stadium_wordings():
     groudon, stage1 = mon("Team Magma's Groudon"), mon("Evo", stage="Stage1", evolve_from="Fire")
     for stadium in (GAPEJAW, RUINS, magma, miasma):
         assert trainers.stadium_kind(stadium) == "bench-toll"
-    assert [trainers.bench_toll(GAPEJAW, x, True) for x in (fire, grass, dark, stage1)] == [2, 2, 2, 0]
+    assert [trainers.bench_toll(GAPEJAW, x, True) for x in (fire, grass, dark, stage1)] == [2, 2, 2, 0]   # Stage 1: only Basics
     assert trainers.bench_toll(GAPEJAW, fire, from_hand=False) == 0              # searched from the deck: not "from their hand"
     assert [trainers.bench_toll(RUINS, x, False) for x in (fire, dark)] == [2, 0]  # from anywhere, but not {D}
-    assert [trainers.bench_toll(magma, x, True) for x in (fire, groudon)] == [2, 0]
-    assert [trainers.bench_toll(miasma, x, True) for x in (fire, grass)] == [2, 0]
+    assert [trainers.bench_toll(magma, x, True) for x in (fire, groudon)] == [2, 0]   # "except for Team Magma": by name
+    assert [trainers.bench_toll(miasma, x, True) for x in (fire, grass)] == [2, 0]    # "excluding Grass or Psychic": by type
 
 
-def test_a_bench_toll_stadium_hurts_basic_pokemon_benched_during_a_turn():
-    """ptcg#71: Gapejaw Bog puts 2 counters on each Basic Pokémon benched from the hand (either player's), Knocking Out one
-    with 20 HP or less; setup and a search from the deck put none; Risky Ruins counts the search too."""
-    from card_deck_tester_ptcg import trainers
-    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW, mon("Pal"), mon("Tiny", 20), mon("Pal2")])
-    bog, pal, tiny, pal2 = t.zone(0, "deck")
-    mt.play_stadium(0, bog)
+def test_gapejaw_bog_puts_2_damage_counters_on_a_basic_either_player_benches_from_the_hand():
+    t, mt = stadium_table(GAPEJAW, mine=[mon("Pal")], theirs=[mon("Foe")])
+    bog = mt.stadium()
     assert logs(t)[-1] == "A plays Gapejaw Bog."
+    pal, = t.zone(0, "hand")
     mt.bench_basics(0, [pal])
     assert pal.marks == 20 and logs(t)[-1] == "Gapejaw Bog: 2 damage counters on Pal."
-    assert [o.get("from") for st in t.steps for o in st["ops"] if o["op"] == "marks"][-1] == bog.uid   # shown flying from the Stadium
-    for (_, _, do, _), m in trainers.plan(NEST):
-        do(mt, 0, m, bog)
-    assert sum(x.marks for x in t.zone(0, "bench")) == 20                          # Nest Ball's search: none
-    t.turn = 0
-    mt.bench_basics(0, [x for x in t.zone(0, "deck") if mt.name(x) == "Pal2"])
-    assert sum(x.marks for x in t.zone(0, "bench")) == 20                          # setup: none
+    assert marks_ops(t)[-1].get("from") == bog.uid                                 # shown flying from the Stadium
     t.turn = 4
-    t.move(tiny, "hand")
-    assert mt.bench_basics(0, [tiny]) and tiny.zone == "discard" and t.winner == 1  # Knocked Out: B takes its (last) Prize cards
+    foe, = t.zone(1, "hand")
+    mt.bench_basics(1, [foe])
+    assert foe.marks == 20 and logs(t)[-1] == "Gapejaw Bog: 2 damage counters on Foe."
+
+
+def test_gapejaw_bog_puts_none_on_a_basic_searched_from_the_deck_or_benched_at_setup_because_neither_is_from_the_hand():
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW, mon("Pal"), mon("Pal2")])
+    bog, pal, pal2 = t.zone(0, "deck")
+    mt.play_stadium(0, bog)
+    play_trainer(mt, 0, NEST, bog)
+    assert len(t.zone(0, "bench")) == 1 and sum(x.marks for x in t.zone(0, "bench")) == 0
+    t.turn = 0
+    mt.bench_basics(0, [x for x in t.zone(0, "deck") if mt.name(x) in ("Pal", "Pal2")])
+    assert len(t.zone(0, "bench")) == 2 and sum(x.marks for x in t.zone(0, "bench")) == 0
+
+
+def test_risky_ruins_also_damages_a_basic_searched_from_the_deck_because_it_counts_any_bench():
     t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[RUINS, mon("Pal")])
     mt.play_stadium(0, t.zone(0, "deck")[0])
-    for (_, _, do, _), m in trainers.plan(NEST):
-        do(mt, 0, m, a)
+    play_trainer(mt, 0, NEST, a)
     assert [x.marks for x in t.zone(0, "bench")] == [20]
 
 
-def test_the_ai_plays_a_bench_toll_stadium_with_no_basic_pokemon_in_hand():
-    from card_deck_tester_ptcg.battle import battle_gaps
-    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW, mon("Pal")])
-    bog, pal = t.zone(0, "deck")
-    t.move(bog, "hand"); t.move(pal, "hand")
+def test_a_basic_a_bench_damage_stadium_knocks_out_gives_up_a_prize_card_and_can_end_the_game():
+    t, mt = stadium_table(GAPEJAW, mine=[mon("Tiny", 20)], prizes=1)
+    tiny, = t.zone(0, "hand")
+    assert mt.bench_basics(0, [tiny]) and tiny.zone == "discard" and t.winner == 1   # B takes its last Prize card
+
+
+def test_a_basic_a_bench_damage_stadium_knocks_out_never_uses_its_ability_for_coming_down():
+    zig = {**ZIG_ENTRY, "id": "t-zig-20", "hp": 20}
+    t, mt = stadium_table(GAPEJAW, mine=[zig])
+    x, = t.zone(0, "hand")
+    assert not mt.bench_basics(0, [x]) and x.zone == "discard" and t.winner is None
+    assert len(t.zone(1, "prizes")) == 1 and t.zone(1, "active")[0].marks == 0   # Headbutt Tantrum put no counter on B
+
+
+def test_the_ai_holds_a_bench_damage_stadium_while_it_would_hurt_a_basic_in_its_hand():
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW, mon("Pal"), mon("Evo", stage="Stage1", evolve_from="Att")])
+    bog, pal, evo = t.zone(0, "deck")
+    t.move(bog, "hand"); t.move(pal, "hand"); t.move(evo, "hand")
     mt.ai_stadium(0)
     assert mt.stadium() is None                                                    # it would hurt its own Pal
     t.move(pal, "discard")
     mt.ai_stadium(0)
-    assert mt.stadium() is bog and battle_gaps(GAPEJAW) == []
+    assert mt.stadium() is bog                                                     # a Stage 1 in hand takes no counters
+    dark = mon("Dark", types=("Darkness",))
+    t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[RUINS, dark])
+    ruins, x = t.zone(0, "deck")
+    t.move(ruins, "hand"); t.move(x, "hand")
+    mt.ai_stadium(0)
+    assert mt.stadium() is ruins                                                   # Risky Ruins spares its {D} Basic
+
+
+def test_a_person_may_play_a_bench_damage_stadium_and_it_is_not_listed_as_unplayed():
+    from card_deck_tester_ptcg.battle import battle_gaps
     t, mt, a, d = table_with(mon("Att"), mon("Big", 300), deck=[GAPEJAW])
     t.humans = {0}
     bog, = t.zone(0, "deck")
     t.move(bog, "hand")
     o = next(o for o in mt.turn_options(0, False, False) if o["id"] == f"stadium:{bog.uid}")
-    assert not o.get("off") and "report" not in o                                 # a person may play it
+    assert not o.get("off") and "report" not in o and battle_gaps(GAPEJAW) == []
 
 
 def test_switch_boss_and_generator_are_yours_to_play_and_to_choose():

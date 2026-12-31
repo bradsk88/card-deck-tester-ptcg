@@ -478,8 +478,8 @@ def battle_gaps(raw):
             gaps.append({"text": f"{atk.get('name')}: only its damage is played in test battles",
                          "report": report_url(raw, atk.get("name"), atk.get("effect"))})
     kind = raw.get("trainerType")
-    ai_plays = trainers.stadium_plan(raw) or trainers.stadium_kind(raw) == "bench-toll"   # the AI's Stadiums: Match.stadium_worth
-    if kind == "Stadium" and not ai_plays or kind and kind != "Stadium" and not trainers.plan(raw):
+    played = trainers.ai_plays_stadium(raw) if kind == "Stadium" else trainers.plan(raw)
+    if kind and not played:
         gaps.append({"text": "Not played in test battles",
                      "report": report_url(raw, raw.get("name"), raw.get("effect"))})
     return gaps
@@ -568,14 +568,20 @@ class Match:
             do(self, p, m, here)
 
     def stadium_worth(self, p, x):
-        """What using Stadium `x` this turn is worth to `p` (0 for one with no plan or when it can't be used now); a
-        bench-toll Stadium is worth a little while `p` has no Basic Pokémon in hand to be hurt by it."""
+        """What using Stadium `x` this turn is worth to `p` (0 for one with neither a plan nor a bench toll, or when it
+        can't be used now)."""
         pl = trainers.stadium_plan(self.raw(x))
         if pl:
             return trainers.worth(self, p, x, pl) or 0
         if trainers.stadium_kind(self.raw(x)) == "bench-toll":
-            return 0 if any(self.is_pokemon(y) and self.raw(y).get("stage") == "Basic" for y in self.t.zone(p, "hand")) else 0.5
+            return self.bench_toll_worth(p, x)
         return 0
+
+    def bench_toll_worth(self, p, x):
+        """Bench-toll Stadium `x` is worth a little to `p` while no Basic Pokémon in `p`'s hand would be hurt by it."""
+        hand = self.t.zone(p, "hand")
+        hurt = any(self.is_basic(y) and trainers.bench_toll(self.raw(x), self.raw(y), from_hand=True) for y in hand)
+        return 0 if hurt else 0.5
 
     def ai_stadium(self, p):
         """The AI plays the Stadium in its hand worth the most to use now, if that beats the one in play (never one of
@@ -1161,7 +1167,8 @@ class Match:
         return (cheapest, -self.hp(piece))
 
     def bench_basics(self, p, basics):
-        """-> True if an Ability played as one comes down (ENTRY_COUNTERS) ended the game."""
+        """-> True if the game ended as they came down: the Stadium in play's bench toll (apply_bench_toll) or an Ability
+        played as one comes down (ENTRY_COUNTERS) Knocked Out a Pokémon."""
         t = self.t
         room = BENCH_SIZE - len(t.zone(p, "bench"))
         basics = basics[:max(0, room)]
@@ -1174,21 +1181,22 @@ class Match:
                 x.state["in"] = t.turn
                 if t.turn:     # not at setup, where both sides' cards go down unseen
                     t.reveal(x)
-        if t.turn:
-            if self.bench_toll(basics, from_hand=True):
+        if not t.turn:
+            return False
+        if self.apply_bench_toll(basics, from_hand=True):
+            return True
+        for x in basics:
+            if x.zone == "bench" and (self.entry_counters(p, x) or self.on_play(p, x, "bench")):
                 return True
-            for x in basics:
-                if x.zone == "bench" and (self.entry_counters(p, x) or self.on_play(p, x, "bench")):
-                    return True
         return False
 
-    def bench_toll(self, pieces, from_hand):
+    def apply_bench_toll(self, benched, from_hand):
         """The Stadium in play's damage counters on Pokémon just put onto a Bench (trainers.bench_toll; none at setup).
         -> True if a Knock Out ended the game."""
         t, here = self.t, self.stadium()
         if not here or not t.turn:
             return False
-        hit = [(x, n) for x in pieces if (n := trainers.bench_toll(self.raw(here), self.raw(x), from_hand))]
+        hit = [(x, n) for x in benched if (n := trainers.bench_toll(self.raw(here), self.raw(x), from_hand))]
         if not hit:
             return False
         with t.step(f"{self.name(here)}: " + ", ".join(f"{self.plural(n, 'damage counter')} on {self.name(x)}" for x, n in hit) + ".",
