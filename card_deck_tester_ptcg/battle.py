@@ -72,6 +72,17 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
 HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+OWN_STADIUM = re.compile(r"If you have a Stadium in play, this attack does (\d+) more damage\.")
+EXTRA_SNIPE = re.compile(r"If this Pokémon has at least (\d+) extra Energy attached \(in addition to this attack['’]s cost\), "
+                         r"this attack also does (\d+) damage to 1 of your opponent['’]s Benched Pokémon\. "
+                         r"\(Don['’]t apply Weakness and Resistance for Benched Pokémon\.\)")
+SHARED_ATTACH = re.compile(r"Each player may attach up to (\d+) Basic Energy cards from their hand to their Pokémon in any way "
+                           r"they like\. Your opponent does this first\.")
+KO_GUARD = re.compile(r"If your opponent['’]s Pokémon is Knocked Out by damage from this attack, during your opponent['’]s next "
+                      r"turn, prevent all damage from and effects of attacks done to this Pokémon\.")
+OPTIONAL_LOCK = re.compile(r"You may do (\d+) more damage\. If you do, during your next turn, this Pokémon can['’]t attack\.")
+STADIUM_BLOCK = re.compile(r"As long as this Pokémon is in the Active Spot, your opponent can't play any Stadium cards from their hand\.")
+ATTACK_LOCK = "Attack restriction"
 OPPONENT_TYPE = re.compile(r"If your opponent has any \{([GRWLPFDMY])\} Pokémon in play, this attack does (\d+) more damage\.")
 COLORFUL_CATCH = re.compile(r"Search your deck for up to (\d+) Basic Energy cards of different types, reveal them, and put them "
                             r"into your hand\. Then, shuffle your deck\.")
@@ -284,9 +295,9 @@ MORE_HP = [(re.compile(pat), scope) for pat, scope in [
 
 
 def always_on(raw, i):
-    """Whether the `i`th Ability on `raw` is one LESS_DAMAGE or MORE_HP reads."""
+    """Whether the ability applies continuously in play."""
     eff = ability_text((raw.get("abilities") or [])[i])
-    return any(pat.fullmatch(eff) for pat, *_ in LESS_DAMAGE + MORE_HP)
+    return bool(STADIUM_BLOCK.fullmatch(eff)) or any(pat.fullmatch(eff) for pat, *_ in LESS_DAMAGE + MORE_HP)
 
 
 def ability_text(ab):
@@ -413,7 +424,8 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
+    + [OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
+       OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
        DROP_SHOT, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
@@ -590,6 +602,10 @@ class Match:
         kind = trainers.stadium_kind(self.raw(x))
         if not kind:
             return CANT_PLAY
+        for active in self.t.zone(1 - p, "active"):
+            for ab in self.raw(active).get("abilities") or []:
+                if STADIUM_BLOCK.fullmatch(ability_text(ab)):
+                    return f"{self.name(active)} prevents playing Stadiums ({ab.get('name')})"
         if kind == "ange":
             return None if here and self.name(here) == "Prism Tower" else "Requires Prism Tower in play"
         if self.stadium_turn.get(p) == self.t.turn:
@@ -678,7 +694,7 @@ class Match:
         if self.stadium_turn.get(p) != t.turn:
             now = self.stadium_worth(p, here) if here and self.stadium_use.get(p) != t.turn else 0
             best = max(((self.stadium_worth(p, x), x) for x in t.zone(p, "hand") if self.raw(x).get("trainerType") == "Stadium"
-                        and trainers.stadium_kind(self.raw(x)) and not (here and self.name(here) == self.name(x))),
+                        and not self.stadium_block(p, x)),
                        key=lambda vx: vx[0], default=(0, None))
             if best[1] and best[0] > max(now, 0):
                 self.play_stadium(p, best[1])
@@ -702,7 +718,7 @@ class Match:
                 return
             stadium = next((x for x in hand if self.raw(x).get("trainerType") == "Stadium"
                             and trainers.stadium_kind(self.raw(x)) == "topdeck"), None)
-            if not stadium or (here and self.name(here) == self.name(stadium)):
+            if not stadium or self.stadium_block(p, stadium):
                 return
             self.play_stadium(p, stadium)
             if t.winner is not None:
@@ -867,6 +883,8 @@ class Match:
         return self.raw(piece).get("attacks") or []
 
     def payable(self, piece):
+        if ATTACK_LOCK in piece.tags and piece.state.get("lariat_lock") == self.t.turn:
+            return []
         e = self.energies(piece)
         locked = piece.state.get("locked")       # (turn, attack name or None for every attack)
         return [a for a in self.attacks(piece) if can_pay(a.get("cost") or [], e)
@@ -957,8 +975,8 @@ class Match:
             self.why.append(f"{self.name(defender)} is protected from Basic Pokémon")
             self.calc = None
             return 0
-        guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
-        if out and guard and guard[0] == self.t.turn and not pierce:
+        guard = self.current_guard(defender)      # (the turn it lasts for, how much less (None: all), effects too)
+        if out and guard and not pierce:
             out = 0 if guard[1] is None else max(0, out - guard[1])
             if guard[1] is None:
                 ops = 0                          # no damage at all: no sum to show
@@ -984,10 +1002,18 @@ class Match:
         return (piece.state.get("ex_shield") == self.t.turn and trainers.EX_SHIELD in piece.tags
                 and attacker.owner != piece.owner and self.active_is(attacker, "Pokémon ex"))
 
+    def current_guard(self, piece):
+        """Switching out clears the visible tag and ends protection immediately."""
+        guard = piece.state.get("guard")
+        tag = piece.state.get("guard_tag")
+        if guard and guard[0] == self.t.turn and (not tag or tag in piece.tags):
+            return guard
+        return None
+
     def shielded(self, piece, attacker=None):
         """Whether the effects of attacks done to `piece` are prevented this turn (PROTECT)."""
-        guard = piece.state.get("guard")
-        return bool(guard and guard[0] == self.t.turn and guard[2]) or (
+        guard = self.current_guard(piece)
+        return bool(guard and guard[2]) or (
             attacker is not None and self.ex_shielded(piece, attacker))
 
     def knocks_out(self, a, d):
@@ -1030,6 +1056,8 @@ class Match:
             base += int(m.group(1))
         if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("evolved_from")):
             base += int(m.group("more"))
+        if (m := OWN_STADIUM.search(text)) and self.t.zone(a.owner, "stadium"):
+            base += int(m[1])
         if m := OPPONENT_TYPE.search(text):
             if any(self.has_type(x, m[1]) for x in self.t.zone(d.owner, "active") + self.t.zone(d.owner, "bench")):
                 base += int(m[2])
@@ -1569,17 +1597,42 @@ class Match:
             return trainers.pick_in_play(self, a.owner, targets, "Choose a Pokémon to damage", "Hit", best)
         return best
 
+    def lariat_choice(self, a, d, atk, bonus, ask=False):
+        """Take the lock if the extra damage secures a knockout or is worth the lost attack."""
+        boosted = {**atk, "damage": attack_damage(atk, 0, lambda: False) + bonus}
+        if ask and a.owner in self.t.humans:
+            choice = self.t.choose(a.owner, f"Do {bonus} more damage?", [
+                {"id": "boost", "label": f"+{bonus} damage, can't attack next turn"},
+                {"id": "normal", "label": "Normal damage"}])
+            return boosted if choice == "boost" else atk
+        left = self.hp(d) - d.marks
+
+        def dealt(move):
+            base = self.damage(a, d, move, len(self.energies(a)), lambda: False)
+            return self.adjusted(base, a, d, move)
+
+        normal, extra = dealt(atk), dealt(boosted)
+        if normal < left and (extra >= left or extra > normal and self.knocks_out(d, a)):
+            return boosted
+        return atk
+
     def attack_worth(self, a, d, atk):
         """What `a` using `atk` on `d` is worth to the AI, in about points of damage: its damage, a Knock Out (even
         with every coin tails) by the Prize cards it takes, and what its effects do for or cost it."""
         t, text, p = self.t, atk.get("effect") or "", a.owner
         n = len(self.energies(a))
+        if m := OPTIONAL_LOCK.fullmatch(text):
+            atk = self.lariat_choice(a, d, atk, int(m[1]))
         if DROP_SHOT.fullmatch(text):
             d = self.drop_shot_target(a, atk)
         low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d, atk)
         avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d, atk)
         left = self.hp(d) - d.marks     # damage past what it has left is worth nothing
         worth = min(avg, left) + (100 * prize_value(self.raw(d)) if low >= left else 0)
+        if KO_GUARD.search(text) and low >= left:
+            worth += 50
+        if m := SHARED_ATTACH.search(text):
+            worth += 20 * min(int(m[1]), len(self.basic_energy_in_hand(p)))
         if CURSED_EDGE.search(text):
             worth += 25 * len(self.special_energy_targets(a))
         if (m := CHARM.search(text)) and not self.shielded(d, a):
@@ -1606,7 +1659,7 @@ class Match:
         if (m := DRAW.search(text)) and (n := self.draw_count(p, m)):
             v = trainers.draw_worth(self, p, n, len(t.zone(p, "hand")))
             worth += -40 if v is None else 8 * v
-        for x, dmg in self.snipe_plan(a, text):
+        for x, dmg in self.snipe_plan(a, atk):
             worth += min(dmg, self.hp(x) - x.marks) + (100 * prize_value(self.raw(x)) if x.marks + dmg >= self.hp(x) else 0)
         hand = len(t.zone(d.owner, "hand"))
         if (m := KNOCK_OFF.search(text)) and hand:
@@ -1677,6 +1730,12 @@ class Match:
                 self.after_effects(a, atk)
             return False
         with t.step(f"{self.name(a)} uses {atk.get('name')}", p):
+            if m := OPTIONAL_LOCK.fullmatch(atk.get("effect") or ""):
+                chosen = self.lariat_choice(a, d, atk, int(m[1]), ask=True)
+                if chosen is not atk:
+                    a.state["lariat_lock"] = t.turn + 2
+                    t.tag(a, a.tags + [ATTACK_LOCK])
+                    atk = chosen
             spot = t.reveal(a, atk.get("name", ""))
             hand_paid = self.pay_hand_cost(a, atk)      # first: "Discard a Basic {G} Energy card from your hand. If you can't, ..."
             self.reveal_for(a, atk)                     # "Reveal any number of ... from your hand": counted by its damage
@@ -1718,7 +1777,7 @@ class Match:
             if heads is False:                          # tails: nor its effects or costs
                 return False
             self.after_effects(a, atk, coin[0] if coin else None)
-            if self.effects(a, d, atk, heads, hand_paid):
+            if self.effects(a, d, atk, heads, hand_paid, damage_ko):
                 return True
         if d.marks >= self.hp(d) and self.knock_out(p, d, attack_damage=damage_ko):
             return True
@@ -1760,7 +1819,20 @@ class Match:
                 if not self.shielded(pk, a) for e in pk.attached
                 if self.raw(e).get("category") == "Energy" and not is_basic_energy(self.raw(e))]
 
-    def effects(self, a, d, atk, heads=None, hand_paid=False):
+    def basic_energy_in_hand(self, p):
+        return [x for x in self.t.zone(p, "hand") if is_basic_energy(self.raw(x))]
+
+    def shared_attach(self, p, limit):
+        t = self.t
+        targets = [x for x in t.zone(p, "active") + t.zone(p, "bench") if not self.no_attach(x)]
+        if not targets:
+            return
+        cards = trainers.choose_cards(self, p, self.basic_energy_in_hand(p), limit, "Choose Basic Energy to attach from your hand")
+        for card in cards:
+            target = trainers.attach_target(self, p, card, targets, f"Attach {self.name(card)} to which Pokémon?")
+            self.attach_card(p, card, target)
+
+    def effects(self, a, d, atk, heads=None, hand_paid=False, damage_ko=False):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
         already flipped for "If tails, this attack does nothing", which a later "If heads," with no coin of its own
         reads; `hand_paid`: its HAND_COST was paid (pay_hand_cost). -> True if the game ended (a Benched Pokémon
@@ -1798,11 +1870,17 @@ class Match:
             a.state["guard"] = (t.turn + 1, int(m.group(1)), False)
             a.state["guard_by"] = atk.get("name", "")
             self.guard_tag(a, f"−{m.group(1)} damage")
-        if (m := PROTECT.search(text)) and (not m.group("flip") or won(m)):
-            a.state["guard"] = (t.turn + 1, None, bool(m.group("fx")))
+        if m := SHARED_ATTACH.search(text):
+            self.shared_attach(d.owner, int(m[1]))
+            self.shared_attach(a.owner, int(m[1]))
+        guard = PROTECT.search(text)
+        if (damage_ko and KO_GUARD.search(text)) or (guard and (not guard["flip"] or won(guard))):
+            effects = bool(not guard or guard["fx"])
+            a.state["guard"] = (t.turn + 1, None, effects)
             a.state["guard_by"] = atk.get("name", "")
-            self.guard_tag(a, "Invincible" if m.group("fx") else "No damage")
-            with t.step(f"{'Heads: d' if m.group('flip') else 'D'}uring {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
+            self.guard_tag(a, "Invincible" if effects else "No damage")
+            start = "Heads: during" if guard and guard["flip"] else "During"
+            with t.step(f"{start} {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if effects else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
         if BASIC_GUARD.search(text):
@@ -1876,13 +1954,13 @@ class Match:
                 for e, pk in plan:
                     t.attach(e, pk)
                 t.shuffle(a.owner)
-        if plan := self.snipe_plan(a, text, ask=True):
+        if plan := self.snipe_plan(a, atk, ask=True):
             for x, dmg in plan:
                 with t.step(f"{self.name(a)} does {dmg} damage to {self.name(x)} on the Bench.", a.owner):
                     t.hit(a, x)
                     t.mark(x, x.marks + dmg)
             for x, _ in plan:
-                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(a.owner, x, attack_damage=bool(SNIPE.search(text))):
+                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(a.owner, x, attack_damage=not BENCH_COUNTERS.search(text)):
                     return True
         for pattern, where in ((KNOCK_OFF, "discard"), (PILFER, "deck")):
             if (m := pattern.search(text)) and t.zone(d.owner, "hand") and (not m.group(1) or t.flip(atk.get("name", ""))):
@@ -2009,13 +2087,20 @@ class Match:
         with t.step(f"{t.names[p]} discards {self.name(got)} from {self.name(d)}.", p):
             t.move(got, "discard")
 
-    def snipe_plan(self, a, text, ask=False):
-        """[(the other side's Benched Pokémon, damage to it)] for SNIPE / BENCH_COUNTERS in `text`: all of them for
+    def snipe_plan(self, a, atk, ask=False):
+        """[(the other side's Benched Pokémon, damage to it)] for Bench effects of `atk`: all of them for
         \"each\", else those it Knocks Out (most Prize cards first), then those it does most damage to. With `ask`, a
         person playing `a`'s side picks each of the 1, 2 or 3 (Stony Kick, Stonjourner me01-081: ptcg#25)."""
         t = self.t
-        if m := SNIPE.search(text):
-            per, many, hurt_only, by_counter = int(m.group(1)), m.group(2), m.group(3), m.group(4)
+        text = atk.get("effect") or ""
+        extra = EXTRA_SNIPE.fullmatch(text)
+        if extra or (m := SNIPE.search(text)):
+            if extra:
+                if len(self.energies(a)) < len(atk.get("cost") or []) + int(extra[1]):
+                    return []
+                per, many, hurt_only, by_counter = int(extra[2]), "1", False, False
+            else:
+                per, many, hurt_only, by_counter = int(m[1]), m[2], m[3], m[4]
             reduction = self.charm_reduction(a)
             dmg = lambda x: max(0, (per * (x.marks // 10) if by_counter else per) - reduction)
             what = f"do {per} damage{' for each damage counter on it' if by_counter else ''} to"
@@ -2159,6 +2244,8 @@ class Match:
             g = x.state.get("guard")
             if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
                 t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
+            if ATTACK_LOCK in x.tags and x.state["lariat_lock"] <= t.turn:
+                self.cure(x, ATTACK_LOCK)
             if BOOSTED in x.tags and x.state["attack_boost"][0] <= t.turn:
                 self.cure(x, BOOSTED)
             if BASIC_SHIELD in x.tags and x.state["basic_guard"] <= t.turn:
@@ -2318,7 +2405,7 @@ class Match:
                 continue
             for i, ab in enumerate(self.raw(x).get("abilities") or []):
                 if ENTRY_COUNTERS.search(ab.get("effect") or "") or any(pat.fullmatch((ab.get("effect") or "").strip()) for pat, _, _ in FREE_RETREAT) \
-                        or trainers.trigger_plan(self.raw(x), i):
+                        or always_on(self.raw(x), i) or trainers.trigger_plan(self.raw(x), i):
                     continue                    # played as it is benched or evolves / always on (Retreat shows it)
                 if pl := trainers.ability_plan(self.raw(x), i):         # used once a turn, in play
                     if x in in_play:
