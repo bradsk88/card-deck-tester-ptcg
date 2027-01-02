@@ -94,6 +94,8 @@ GUST_ATTACK = re.compile(r"(?:^\s*|(?<=\. ))Switch (?:in 1 of your opponent's Be
                          r"Pokémon with (?:their|his or her|your opponent's) Active Pokémon|1 of your opponent's Benched Pokémon with the "
                          r"Defending Pokémon)\.(?: This attack does (\d+) damage to the new Active Pokémon\.)?")
 TAILS_NOTHING = re.compile(r"Flip a coin\. If tails, this attack does nothing\.")
+# "If this Pokémon evolved during this turn, this attack does nothing." (Overspin, Donphan; Laid-Back Tackle, Slowbro)
+EVOLVED_NOTHING = re.compile(r"If this Pokémon evolved during this turn, this attack does nothing\.")
 # Cards from the opponent's hand, picked at random (or "without looking"): discarded (KNOCK_OFF) or shuffled into
 # their deck (PILFER), some only on heads; group 1 the coin, group 2 how many ("a", "1", "2")
 THEIR = r"(?:their|his or her)"
@@ -189,6 +191,11 @@ THEIR_ACTIVE = ("your opponent's Active Pokémon", "your opponent’s Active Pok
 PER_OWN_COUNTER = re.compile(r"(?:This attack does|Does)(?: \d+ damage plus)? (\d+) more damage for each damage counter on "
                              r"(this Pokémon|your opponent['’]s Active Pokémon|the Defending Pokémon|[A-Z][\w'’. -]*?)\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
+# "If this Pokémon evolved from Wattrel during this turn, this attack does 90 more damage." (Raid, Kilowattrel me06-041, ptcg#75;
+# Strike It Rich, Assaulting Kick: 17 attacks) and "If this Pokémon evolved during this turn, ..." (Beginning Bolt, 4): group
+# "source" the Pokémon it must have evolved from (None: any), "more" how much more
+IF_EVOLVED = re.compile(r"If this Pokémon evolved (?:from (?P<source>[A-Z][\w'’. -]*?) )?during this turn, this attack does "
+                        r"(?P<more>\d+) more damage\.")
 # "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage." (Cross-Cut): a kind the card
 # says (stage, ex/V/EX/GX/VMAX by name, a type), or two with "or"; group 1 the kind, group 2 how much more (see Match.active_is)
 CONDITIONS = ("Asleep", "Burned", "Confused", "Paralyzed", "Poisoned")
@@ -200,8 +207,10 @@ PINNED = "Can't retreat"                           # tag on a Pokémon an attack
 NO_ENERGY = "No Energy"                             # tag on a Pokémon no Energy may be attached to next turn (NO_ATTACH)
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "(The) Defending Pokémon
-# is now ..." (Base Set's has no "The": Weedle base1-69, ptcg#42), "This Pokémon is now Asleep.", after a heads or not, one to three of them
-INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?(?P<who>(?:[Tt]he )?Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
+# is now ..." (Base Set's has no "The": Weedle base1-69, ptcg#42), "This Pokémon is now Asleep.", after a heads or not, one to three of them;
+# or only once the attacker evolved this turn from the Pokémon in group "evolved" (Sudden Grip, Cloyster; Numb, Pikachu)
+INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?"
+                     r"(?:If (?:this Pokémon|[A-Z][\w'’. -]*?) evolved from (?P<evolved>[A-Z][\w'’. -]*?) during this turn, )?(?P<who>(?:[Tt]he )?Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
                      rf"Pokémon|[Tt]his Pokémon) is now {_COND}(?:(?:,| and)(?: is now)? {_COND})?(?:,? and(?: is now)? {_COND})?\.")
 # A stronger Poison, after the sentence that inflicts it (Tormenting Poison, Ariados me06-059; Poison Fang, Toxic, Triple Poison):
 # N damage counters at each Pokémon Checkup instead of 1; groups 1, 2, 4 the counters, 3 the damage (N0)
@@ -383,9 +392,9 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
     + [TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
-                                                            IF_DAMAGED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
+                                                            IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, DISCARD_THEIRS, THEY_DISCARD, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, DISCARD_THEIRS, THEY_DISCARD, EVOLVED_NOTHING, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def switch_out_needs_self_switch(text, s):
@@ -768,6 +777,8 @@ class Match:
             if holds != m.group(2).endswith("t have"):   # the "If ..." part is true
                 whose = "your opponent has" if who != p else "you have"
                 return f"{whose} {self.plural(n, 'Prize card')} left"
+        if EVOLVED_NOTHING.search(text) and self.evolved_this_turn(a, None):
+            return "it evolved this turn"
         if NOT_EX_IF.search(text):
             d = t.zone(1 - p, "active")
             if not d or not re.search(r"[- ]EX$", self.name(d[0])):
@@ -887,6 +898,8 @@ class Match:
                 base += int(m.group(1)) * (whose.marks // 10)
         if (m := IF_DAMAGED.search(text)) and d.marks:
             base += int(m.group(1))
+        if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("source")):
+            base += int(m.group("more"))
         if (m := IF_ACTIVE_IS.search(text)) and self.active_is(d, m.group(1)):
             base += int(m.group(2))
         if m := IF_ENERGY_IN_PLAY.search(text):
@@ -1286,6 +1299,12 @@ class Match:
                 return True
         return False
 
+    def evolved_this_turn(self, piece, source):
+        """Whether `piece` evolved during this turn (a card under it, put down this turn), from a Pokémon named `source`
+        unless it is None."""
+        return (bool(piece.under) and piece.state.get("in", 0) == self.t.turn
+                and (source is None or self.name(piece.under[-1]) == source))
+
     def evolve(self, p):
         t = self.t
         changed = True
@@ -1426,7 +1445,9 @@ class Match:
             if trainers.tool_immune(self, onto):
                 continue
             sign = -1 if onto is a else 1
-            for c in filter(None, m.group(3, 4, 5)):
+            if m.group("evolved") and not self.evolved_this_turn(a, m.group("evolved")):
+                continue
+            for c in filter(None, m.groups()[-3:]):
                 worth += (sign * {"Poisoned": 10 * poison_counters(text), "Burned": 15, "Asleep": 15, "Paralyzed": 25, "Confused": 10}[c]
                           * (0.5 if m.group("flip") else 1))
         if m := PROTECT.search(text):
@@ -1543,13 +1564,14 @@ class Match:
                     t.mark(y, max(0, y.marks - n))
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
-            if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)):
+            if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)) \
+                    or (m.group("evolved") and not self.evolved_this_turn(a, m.group("evolved"))):
                 continue
             if trainers.tool_immune(self, onto):
                 with t.step(f"{self.name(onto)} can't be affected by Special Conditions.", a.owner):
                     pass
                 continue
-            cs = [c for c in m.group(3, 4, 5) if c]
+            cs = [c for c in m.groups()[-3:] if c]
             n = poison_counters(text) if "Poisoned" in cs else 1
             with t.step(f"{self.name(onto)} is now {' and '.join(cs)}{f' ({n} damage counters at each Checkup)' if n > 1 else ''}.", a.owner):
                 self.inflict(onto, cs, n)

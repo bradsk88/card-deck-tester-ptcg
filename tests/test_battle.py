@@ -3408,3 +3408,68 @@ def test_ai_attaches_an_energy_to_the_pokemon_whose_colorless_cost_it_pays():
     snorlax, lightning = t.zone(0, "deck")
     t.move(snorlax, "bench")
     assert trainers.attach_target(mt, 0, lightning, [a, snorlax], "Choose") is snorlax
+
+
+def evolved_face_off(evolved, under, defender):
+    """A table with `evolved` Active, evolved this turn from `under` (one Energy on it), against `defender`."""
+    raws = {r["id"]: r for r in (evolved, under, defender, COLORLESS)}
+    card = lambda r: Card(r["id"], r["name"], "pokemon")
+    t = Table(ZONES, [[card(under), card(evolved), card(COLORLESS)], [card(defender)]], ["A", "B"], 1)
+    basic, a, e = t.zone(0, "deck")
+    [d] = t.zone(1, "deck")
+    t.move(basic, "active"); t.attach(e, basic); t.move(d, "active")
+    t.turn = 3
+    t.stack(a, basic)
+    a.state["in"] = t.turn
+    return t, Match(t, raws), a, d
+
+
+def damage(mt, a, d):
+    """What `a`'s first attack does to `d` before Weakness and Resistance."""
+    return mt.damage(a, d, mt.attacks(a)[0], len(mt.energies(a)), lambda: False)
+
+
+def test_raid_does_more_damage_only_in_the_turn_it_evolved_from_the_named_pokemon():
+    """ptcg#75: Raid (Kilowattrel me06-041) and "If this Pokémon evolved during this turn" (Beginning Bolt)."""
+    wattrel = mon("Wattrel", 60)
+    raid = "If this Pokémon evolved from Wattrel during this turn, this attack does 90 more damage."
+    kilowattrel = mon("Kilowattrel", 110, "Stage1", "Wattrel", [("Raid", ["Colorless"], "30", raid)])
+    t, mt, a, d = evolved_face_off(kilowattrel, wattrel, mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0]) and damage(mt, a, d) == 120
+    mt.strike(0, mt.attacks(a)[0])
+    assert d.marks == 120
+    t.turn += 2                                          # its next turn: no longer evolved this turn
+    assert damage(mt, a, d) == 30
+
+    other = mon("Kilowattrel", 110, "Stage1", "Wattrel", [("Raid", ["Colorless"], "30", raid.replace("Wattrel", "Shinx"))])
+    t, mt, a, d = evolved_face_off(other, wattrel, mon("Big", 300))
+    assert damage(mt, a, d) == 30                      # evolved, but not from the Pokémon it names
+
+    bolt = "If this Pokémon evolved during this turn, this attack does 80 more damage."
+    t, mt, a, d = evolved_face_off(mon("Jolteon", 110, "Stage1", "Eevee", [("Beginning Bolt", ["Colorless"], "20", bolt)]),
+                                   mon("Eevee", 60), mon("Big", 300))
+    assert damage(mt, a, d) == 100
+    t, mt, a, d = face_off(mon("Jolteon", 110, attacks=[("Beginning Bolt", ["Colorless"], "20", bolt)]), mon("Big", 300))
+    a.state["in"] = t.turn                               # put down this turn, not evolved
+    assert damage(mt, a, d) == 20
+
+
+def test_paralyzed_or_nothing_in_the_turn_it_evolved():
+    """Sudden Grip (Cloyster) paralyzes only in the turn it evolved from Shellder; Overspin (Donphan) does nothing then."""
+    grip = "If this Pokémon evolved from Shellder during this turn, your opponent's Active Pokémon is now Paralyzed."
+    cloyster = mon("Cloyster", 120, "Stage1", "Shellder", [("Sudden Grip", ["Colorless"], "30", grip)])
+    t, mt, a, d = evolved_face_off(cloyster, mon("Shellder", 60), mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert mt.stuck(d) == "Paralyzed"
+    t, mt, a, d = evolved_face_off(cloyster, mon("Shellder", 60), mon("Big", 300))
+    t.turn += 2
+    mt.strike(0, mt.attacks(a)[0])
+    assert mt.stuck(d) is None and d.marks == 30
+
+    overspin = "If this Pokémon evolved during this turn, this attack does nothing."
+    donphan = mon("Donphan", 140, "Stage1", "Phanpy", [("Overspin", ["Colorless"], "120", overspin)])
+    t, mt, a, d = evolved_face_off(donphan, mon("Phanpy", 70), mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0]) and mt.does_nothing(a, mt.attacks(a)[0]) == "it evolved this turn"
+    t.turn += 2
+    assert mt.does_nothing(a, mt.attacks(a)[0]) is None and mt.ready_damage(a) == 120
