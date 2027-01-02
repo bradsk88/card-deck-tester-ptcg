@@ -3,7 +3,7 @@
 from card_deck_tester.game import Game
 from card_deck_tester.model import Card, CardRules, TurnNotes
 
-from . import battle, overrides, rules, turns
+from . import battle, deck_lab, overrides, rules, turns
 from .tcgdex import TcgdexClient
 
 
@@ -30,6 +30,23 @@ class PokemonTCG(Game):
 
     def resource_label(self, resource):
         return rules.resource_label(resource)
+
+    basic_resource_label = "Basic Energy"
+    basic_resource_kinds = frozenset(rules.SYMBOL_TYPE)
+    support_fit = staticmethod(deck_lab.trainer_fit)
+
+    def is_basic_resource(self, card):
+        return "basic-energy" in card.tags
+
+    async def basic_resource(self, kind):
+        if kind in deck_lab.BASIC_ENERGY:
+            return await self.get_card(deck_lab.BASIC_ENERGY[kind])
+        if kind == "Y":
+            for entry in await self.tcgdex.named("Fairy Energy"):
+                card = await self.get_card(entry["id"])
+                if card and self.is_basic_resource(card):
+                    return card
+        return None
 
     def card_kinds(self, card):
         """A Pokémon's types as Energy symbols (Deck Lab keeps a deck to its Energy types): none for Colorless, which
