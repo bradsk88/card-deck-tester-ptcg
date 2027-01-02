@@ -67,7 +67,8 @@ HAND_COST = re.compile(r"(?:^|(?<=\. ))Discard (a|an|\d+) (?P<kind>[^.]+?) from 
                        r"(?: from your hand)?, this attack does nothing\.\)|\. If you don['’]t, this attack does nothing\.)|\.(?: If you do, draw "
                        r"(?P<draw>a|\d+) cards?\.)?)")
 # Effects on the attacker, the defender or the hands that need no choice (see Match.effects and Match.damage)
-SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
+SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself( for each damage counter on it)?\.")
+DRAIN = re.compile(r"Heal from this Pokémon the same amount of damage you did to your opponent['’]s Active Pokémon\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
@@ -231,6 +232,10 @@ BENCH_SEARCH = re.compile(r"(?:(You may )search|Search) your deck for (?:up to (
 # Where an attack's Energy goes, besides this Pokémon (DISCARD_ATTACH, DECK_ATTACH): a person picks each Pokémon
 _ONTO = (r"1 of your Benched Pokémon|1 of your Pokémon|your Benched Pokémon in any way you like|your Pokémon in any way you like|"
          r"any of your Pokémon in any way you like|your Pokémon V in any way you like|your Future Pokémon in any way you like")
+COIN_RECOVERY = re.compile(
+    rf"Flip (?P<flips>\d+) coins\. (?:Attach (?:a number|an amount) of (?P<kind>Basic (?:\{{(?P<symbol>[{trainers.SYMBOLS}])\}} )?Energy)"
+    r"(?: cards)? up to the number of heads from your discard pile to your Benched Pokémon in any way you like|"
+    r"Put a number of cards up to the number of heads from your discard pile into your hand)\.")
 DISCARD_ATTACH = re.compile(r"(?:^|(?<=\. ))Attach (a|an|up to (\d+)|(\d+)) ((?:[Bb]asic )?(?:\{([A-Z])\} |(Grass|Fire|Water|Lightning|Psychic|"
                             r"Fighting|Darkness|Metal|Fairy|Dragon|Colorless) )?Energy) cards? from your discard pile to (this Pokémon|" + _ONTO + r"|each of your Benched Pokémon)\.")
 # Damage to the other side's Bench (~420 attacks in TCGdex): group 1 how much, 2 to how many (or each), 3 only those already
@@ -475,7 +480,7 @@ PLAYED = [re.compile(x) for x in (
     + [SHUFFLE_ACTIVE, RETURN_SELF, DISCARD_STADIUM, PEEK_SHUFFLE, ATTACK_CHECK, DAMAGED_BENCH, NO_REPEAT, DAMAGE_GUARD, SELF_MILL, COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
        OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
        TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, VICTORY, BENCH_PAIR, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
-                                                            SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
+                                                            SELF_DAMAGE, DRAIN, COIN_RECOVERY, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
                                                             SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, RETURN_THEIRS, DISCARD_THEIRS, THEY_DISCARD, EVOLVED_NOTHING, TAILS_NOTHING]     # last: what follows it keeps its ". "
@@ -1894,6 +1899,10 @@ class Match:
             worth += 10
         if DISCARD_STADIUM.search(text) and self.stadium() and self.stadium().owner != p:
             worth += 15
+        if m := COIN_RECOVERY.search(text):
+            flips = int(m["flips"])
+            available = len(self.discard_attach_plan(a, m, limit=flips)) if m["kind"] else len(t.zone(p, "discard"))
+            worth += 12 * min(available, flips / 2)
         if m := DISCARD_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m))
         if m := BENCH_ENERGY.search(text):
@@ -1937,13 +1946,15 @@ class Match:
             worth += 10 * min(hand, trainers.count(m.group(2)))
         if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
             worth += 12 * (hand - int(m.group(1) or m.group(2)))
+        if DRAIN.search(text):
+            worth += min(a.marks, self.healing(avg)) * 0.6
         if m := HEAL_SELF.search(text):
             worth += min(a.marks, self.healing(int(m.group(1)))) * 0.6
         if m := HEAL_OTHERS.search(text):
             healed = [self.heal_amount(m, y) for y in self.heal_targets(a, m)]
             worth += (sum(healed) if m.group(3) == "each" else max(healed, default=0)) * 0.6
         if m := SELF_DAMAGE.search(text):
-            hurt = int(m.group(1))
+            hurt = self.recoil(a, m)
             worth -= 100 * prize_value(self.raw(a)) if a.marks + hurt >= self.hp(a) else hurt * 0.7
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
@@ -2084,7 +2095,7 @@ class Match:
             for x in additional:
                 if x.marks >= self.hp(x) and self.knock_out(p, x, attack_damage=True):
                     return True
-            if self.effects(a, d, atk, heads, hand_paid, damage_ko):
+            if self.effects(a, d, atk, heads, hand_paid, damage_ko, dmg if d.zone == "active" else 0):
                 return True
         if d.marks >= self.hp(d) and self.knock_out(p, d, attack_damage=damage_ko):
             return True
@@ -2121,6 +2132,9 @@ class Match:
         with t.step(f"(bringing {self.name(x)} into {t.names[o]}'s Active Spot)"):
             t.swap(t.zone(o, "active")[0], x)
         return x
+
+    def recoil(self, a, m):
+        return int(m[1]) * (a.marks // 10 if m[2] else 1)
 
     def heal_amount(self, m, target):
         if m[1] == "all":
@@ -2246,19 +2260,22 @@ class Match:
             if shuffle:
                 t.shuffle(other)
 
-    def effects(self, a, d, atk, heads=None, hand_paid=False, damage_ko=False):
+    def effects(self, a, d, atk, heads=None, hand_paid=False, damage_ko=False, active_damage=0):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
         already flipped for "If tails, this attack does nothing", which a later "If heads," with no coin of its own
         reads; `hand_paid`: its HAND_COST was paid (pay_hand_cost). -> True if the game ended (a Benched Pokémon
         Knocked Out for the last Prize card)."""
         t, text = self.t, atk.get("effect") or ""
         won = lambda m: heads if heads is not None and not m.group(0).startswith("Flip") else t.flip(atk.get("name", ""))
-        if m := SELF_DAMAGE.search(text):
-            with t.step(f"{self.name(a)} does {m.group(1)} damage to itself.", a.owner):
-                t.mark(a, a.marks + int(m.group(1)))
-        if (m := HEAL_SELF.search(text)) and a.marks:
-            with t.step(f"{self.name(a)} heals {min(a.marks, self.healing(int(m.group(1))))} damage.", a.owner):
-                t.mark(a, max(0, a.marks - self.healing(int(m.group(1)))))
+        if (m := SELF_DAMAGE.search(text)) and (hurt := self.recoil(a, m)):
+            with t.step(f"{self.name(a)} does {hurt} damage to itself.", a.owner):
+                t.mark(a, a.marks + hurt)
+        heal = HEAL_SELF.search(text)
+        amount = int(heal[1]) if heal else active_damage if DRAIN.search(text) else 0
+        if amount and a.marks:
+            healed = min(a.marks, self.healing(amount))
+            with t.step(f"{self.name(a)} heals {healed} damage.", a.owner):
+                t.mark(a, a.marks - healed)
         if (m := HEAL_OTHERS.search(text)) and (ys := self.heal_targets(a, m)):
             if m.group(3) == "1":
                 ys = [trainers.pick_in_play(self, a.owner, ys, "Choose your Pokémon to heal", "Heal",
@@ -2378,10 +2395,8 @@ class Match:
             trainers.do_hand(self, a.owner, self._search(m), None)
         if m := ATTACH_SEARCH.search(text):
             trainers.do_attach_self(self, a.owner, self._search(m), a)
-        if (m := DISCARD_ATTACH.search(text)) and (plan := self.discard_attach_plan(a, m, ask=True)):
-            with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
-                for e, pk in plan:
-                    t.attach(e, pk)
+        if m := COIN_RECOVERY.search(text) or DISCARD_ATTACH.search(text):
+            self.recover_from_discard(a, atk, m)
         if m := BENCH_ENERGY.search(text) or DECK_ATTACH.search(text):
             if m.re is BENCH_ENERGY:
                 plan = self.bench_energy_plan(a, m)
@@ -2628,23 +2643,52 @@ class Match:
             plan.append((card, target))
         return plan
 
-    def discard_attach_plan(self, a, m, ask=False, zone="discard"):
+    def recover_from_discard(self, a, atk, m):
+        t, p = self.t, a.owner
+        limit = None
+        if m.re is COIN_RECOVERY:
+            limit = sum(t.flip(atk["name"]) for _ in range(int(m["flips"])))
+            if not limit:
+                return
+            if not m["kind"]:
+                got = trainers.choose_cards(self, p, t.zone(p, "discard"), limit, "Choose a discarded card to put into your hand")
+                if got:
+                    names = ", ".join(self.name(x) for x in got)
+                    with t.step(f"{t.names[p]} puts {names} from their discard pile into their hand.", p):
+                        for x in got:
+                            t.move(x, "hand")
+                return
+        plan = self.discard_attach_plan(a, m, ask=True, limit=limit)
+        if plan:
+            names = ", ".join(f"{self.name(e)} to {self.name(pk)}" for e, pk in plan)
+            with t.step(f"{t.names[p]} attaches {names} from their discard pile.", p):
+                for e, pk in plan:
+                    t.attach(e, pk)
+
+    def discard_attach_plan(self, a, m, ask=False, zone="discard", limit=None):
         """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m` (`zone` "deck": from the
         deck, for DECK_ATTACH; a person sees the whole deck and may take none), `a` attacking: each
         card where it brings an attack closest, one Pokémon only for \"1 of your\", one each for \"each of\". With `ask`,
         a person playing that side picks each Pokémon (the Energy is then the one that helps it most)."""
         t, p = self.t, a.owner
-        sym = m.group(5) or TYPE_SYMBOL.get(m.group(6) or "")
-        basic = bool(sym or m.group(6)) or "asic" in m.group(4)     # "a Fire Energy card": a basic one
+        if m.re is COIN_RECOVERY:
+            kind, sym, where = m["kind"], m["symbol"], "your Benched Pokémon"
+            optional, basic = True, True
+        else:
+            kind, sym, where = m[4], m[5] or TYPE_SYMBOL.get(m[6] or ""), m[7]
+            basic = bool(sym or m[6]) or "asic" in kind
+            optional = bool(m[2])
+            limit = int(m[2] or m[3] or 1)
         place, among = ("your deck", list(t.zone(p, "deck"))) if zone == "deck" else ("your discard pile", list(t.zone(p, "discard")))
         pool = [x for x in t.zone(p, zone) if self.raw(x).get("category") == "Energy"
                 and (not basic or trainers.is_basic_energy(self.raw(x))) and (not sym or sym in energy_provides(self.raw(x)))]
-        where, bench = m.group(7), list(t.zone(p, "bench"))
+        bench = list(t.zone(p, "bench"))
         onto = [a] if where == "this Pokémon" else bench if "Benched" in where else t.zone(p, "active") + bench
         if "Pokémon V" in where:       # Trinity Nova: VMAX, VSTAR and V-UNION are Pokémon V too
             onto = [x for x in onto if re.search(r" V(?:MAX|STAR|-UNION)?$", self.name(x))]
         elif "Future Pokémon" in where:
             onto = [x for x in onto if has_paradox_trait(self.raw(x), "Future")]
+        onto = [pk for pk in onto if not self.no_attach(pk)]
         extra = {}     # what the plan has put on each so far
 
         def gain(e, pk):
@@ -2656,17 +2700,19 @@ class Match:
         each = where.startswith("each")
         person = ask and p in t.humans
         if person and not pool and onto:             # nothing to attach: still shown, the discard pile greyed, and an OK
-            trainers.choose_cards(self, p, [], 1, "", among=among, kind=f"{m.group(4)} card", place=place)
-        for i in range(len(bench) if each else int(m.group(2) or m.group(3) or 1)):
+            trainers.choose_cards(self, p, [], 1, "", among=among, kind=f"{kind} card", place=place)
+        for i in range(len(bench) if each else limit):
             cands = [bench[i]] if each else onto
+            if each and self.no_attach(bench[i]):
+                continue
             if not pool or not cands:
                 break
             e, pk = max(((e, pk) for e in pool for pk in cands), key=lambda c: gain(*c))
             if person:                                # a person picks the Energy card, then (of more than one) the Pokémon
-                got = trainers.choose_cards(self, p, pool, 1, f"Choose {'an' if m.group(4)[:1] in 'AEIOU' else 'a'} {m.group(4)} card from "
+                got = trainers.choose_cards(self, p, pool, 1, f"Choose {'an' if kind[:1] in 'AEIOU' else 'a'} {kind} card from "
                                             f"{place} to attach{f' to {self.name(cands[0])}' if len(cands) == 1 else ''}",
-                                            exact=zone == "discard" and not m.group(2), place=place,
-                                            among=among if zone == "deck" else None, kind=f"{m.group(4)} card" if zone == "deck" else None)
+                                            exact=zone == "discard" and not optional, place=place,
+                                            among=among if zone == "deck" else None, kind=f"{kind} card" if zone == "deck" else None)
                 if not got:
                     break
                 e = got[0]
