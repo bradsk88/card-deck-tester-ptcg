@@ -71,7 +71,9 @@ SELF_DAMAGE = re.compile(r"This Pokémon also does (\d+) damage to itself\.")
 HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
-HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+HEAL_OTHERS = re.compile(
+    r"(?:Heal (\d+|all) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?"
+    rf"(?P<kind>(?:(?:Ancient|Future|\{{[{trainers.SYMBOLS}]\}}) )?Pokémon)\.")
 SOLIDARITY = re.compile(r"If you have (.+?, and [^,]+) in play, ignore all Colorless Energy in the costs of attacks used by this Pokémon\.")
 DISCARD_COST = re.compile(r'If your opponent has any cards in their discard pile that have "([^"]+)" in the name, '
                           r'this Pokémon can use the (.+?) attack for (\{C\}(?:\{C\})*)\.')
@@ -1924,7 +1926,7 @@ class Match:
         if m := HEAL_SELF.search(text):
             worth += min(a.marks, self.healing(int(m.group(1)))) * 0.6
         if m := HEAL_OTHERS.search(text):
-            healed = [min(self.heal_amount(m), y.marks) for y in self.heal_targets(a, m)]
+            healed = [self.heal_amount(m, y) for y in self.heal_targets(a, m)]
             worth += (sum(healed) if m.group(3) == "each" else max(healed, default=0)) * 0.6
         if m := SELF_DAMAGE.search(text):
             hurt = int(m.group(1))
@@ -2095,13 +2097,16 @@ class Match:
             t.swap(t.zone(o, "active")[0], x)
         return x
 
-    def heal_amount(self, m):
-        return self.healing(int(m.group(1)) if m.group(1) else 10 * int(m.group(2)))
+    def heal_amount(self, m, target):
+        if m[1] == "all":
+            return target.marks
+        amount = int(m[1]) if m[1] else 10 * int(m[2])
+        return min(target.marks, self.healing(amount))
 
     def heal_targets(self, a, m):
-        """HEAL_OTHERS's damaged Pokémon of `a`'s owner: Benched only, or the Active too."""
-        t = self.t
-        return [y for y in (t.zone(a.owner, "bench") if m.group(4) else t.zone(a.owner, "active") + t.zone(a.owner, "bench")) if y.marks]
+        eligible = trainers.kind_test(self, m["kind"])
+        zones = ("bench",) if m[4] else ("active", "bench")
+        return [pk for zone in zones for pk in self.t.zone(a.owner, zone) if pk.marks and eligible(pk)]
 
     def charm_reduction(self, attacker):
         charm = attacker.state.get("charm")
@@ -2230,13 +2235,13 @@ class Match:
             with t.step(f"{self.name(a)} heals {min(a.marks, self.healing(int(m.group(1))))} damage.", a.owner):
                 t.mark(a, max(0, a.marks - self.healing(int(m.group(1)))))
         if (m := HEAL_OTHERS.search(text)) and (ys := self.heal_targets(a, m)):
-            n = self.heal_amount(m)
             if m.group(3) == "1":
                 ys = [trainers.pick_in_play(self, a.owner, ys, "Choose your Pokémon to heal", "Heal",
-                                            max(ys, key=lambda y: (min(n, y.marks), y.zone == "active")))]
+                                            max(ys, key=lambda y: (self.heal_amount(m, y), y.zone == "active")))]
             for y in ys:
-                with t.step(f"{t.names[a.owner]} heals {min(n, y.marks)} damage from {self.name(y)}.", a.owner):
-                    t.mark(y, max(0, y.marks - n))
+                amount = self.heal_amount(m, y)
+                with t.step(f"{t.names[a.owner]} heals {amount} damage from {self.name(y)}.", a.owner):
+                    t.mark(y, y.marks - amount)
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
             if onto.zone != "active" or (onto is d and self.shielded(d, a)) or (m.group("flip") and not won(m)) \
