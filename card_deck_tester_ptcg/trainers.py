@@ -103,6 +103,8 @@ def kind_test(mt, kind):
         return lambda x: True
     if kind == "Pokémon":
         return mt.is_pokemon
+    if m := re.fullmatch(r"Pokémon with a Retreat Cost of exactly (\d+)", kind):
+        return lambda x: mt.is_pokemon(x) and int(mt.raw(x).get("retreat") or 0) == int(m[1])
     if kind == "Shedinja":
         return lambda x: mt.is_pokemon(x) and mt.name(x) == kind
     if kind == "Evolution Pokémon":
@@ -646,6 +648,45 @@ def evolve_from_deck(mt, p, no_abilities=False, rule=False, only=None):
             t.reveal(x)
     with t.step(f"{t.names[p]} shuffles their deck.", p):
         t.shuffle(p)
+
+
+def discarded_energy(mt, p, m, card):
+    if mt.no_attach(card):
+        return []
+    kind = m['energy']
+    test = kind_test(mt, kind)
+    return [x for x in mt.t.zone(p, "discard") if mt.raw(x).get("category") == "Energy"
+            and (test(x) if test else mt.name(x) == kind)]
+
+
+def discard_attach_worth(mt, p, m, card):
+    n = min(count(m["number"]), len(discarded_energy(mt, p, m, card)))
+    return 1.5 * n if n else None
+
+
+def do_discard_attach(mt, p, m, card):
+    t = mt.t
+    cards = discarded_energy(mt, p, m, card)
+    chosen = choose_cards(mt, p, cards, count(m["number"]), f"Attach {m['energy']} from your discard pile to {mt.name(card)}",
+                          exact=not m["optional"])
+    for energy in chosen:
+        with t.step(f"{t.names[p]} attaches {mt.name(energy)} from their discard pile to {mt.name(card)}.", p):
+            t.attach(energy, card)
+
+
+def invite_basics(mt, p, m, card):
+    from .battle import BENCH_SIZE
+    t, other = mt.t, 1 - p
+    hand = list(t.zone(other, "hand"))
+    names = ", ".join(mt.name(x) for x in hand) or "no cards"
+    with t.step(f"{t.names[other]} reveals their hand ({names}).", other):
+        for x in hand:
+            t.reveal(x)
+    room = BENCH_SIZE - len(t.zone(other, "bench"))
+    basics = [x for x in hand if mt.is_basic(x)]
+    picks = sorted(basics, key=mt.hp)[:room]
+    got = choose_cards(mt, p, basics, room, "Choose a Basic Pokémon for the opposing Bench", ai=picks)
+    mt.bench_basics(other, got, from_hand=False)
 
 
 def attach_self_worth(mt, p, m, card):
@@ -1452,6 +1493,10 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"(?:(Shuffle your hand into your deck)(?:\. Then, f|\. F| and f)|F)lip a coin\. If heads, draw (a|\d+) (?:more )?cards?\.(?: If tails, "
      r"draw (a|\d+) (?:more )?cards?\.)?", flip_draw_worth, do_flip_draw, False),
      # Drasna sv08-173, Gambler, Professor Birch's Observations (hand shuffled first); Picnicker, Roller Skates, Bug Catcher's "more"
+    (rf"Attach (?P<optional>up to )?(?P<number>a|an|\d+) (?P<energy>(?:Basic(?: \{{[{SYMBOLS}]\}})? |[A-Z][\w-]+ )?Energy) "
+     r"cards? from your discard pile to this Pokémon\.", discard_attach_worth, do_discard_attach, False),
+    (r"Have your opponent reveal their hand and you put any number of Basic Pokémon you find there onto their Bench\.",
+     lambda mt, p, m, card: 1 if mt.t.zone(1 - p, "hand") else None, invite_basics, False),
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
     (TWO_SEARCH, two_search_worth, do_two_search, False),     # before SEARCH, which would read "X and a Y" as one kind
     (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),

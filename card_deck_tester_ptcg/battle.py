@@ -85,6 +85,9 @@ CHECK_TAG = "Flip before attacking"
 DAMAGED_BENCH = re.compile(r"If your Benched Pokémon have any damage counters on them, this attack does (\d+) more damage\.")
 NO_REPEAT = re.compile(r"If 1 of your Pokémon used (.+?) during your last turn, this attack can['’]t be used\.")
 DAMAGE_GUARD = re.compile(r"During your opponent['’]s next turn, prevent all damage from attacks done to this Pokémon\.")
+MILL_DAMAGE = re.compile(
+    r"Discard the top (?:(?P<count>\d+) )?cards? of (your|each player's) deck(?:, and this|\. This) attack does "
+    r"(\d+) (more )?damage for each (.+?) (?:that )?(?:you )?discarded in this way\.")
 SELF_MILL = re.compile(r"(?:^|(?<=\. ))Discard the top (?:(?P<count>\d+) )?cards? of your deck\.")
 ACE_LOCK = re.compile(r"If this Pokémon has a Pokémon Tool attached, your opponent can't play any ACE SPEC cards from their hand\.")
 COPY_ATTACK = re.compile(
@@ -578,6 +581,8 @@ def effect_played(attack):
     text = PER_DISCARD.sub(lambda m: "" if discard_kind(m.group("kind")) else m.group(), text)
     text = PER_IN_PLAY.sub(lambda m: "" if discard_kind(m.group("kind")) not in (None, "type") else m.group(), text)
     text = HAND_COST.sub(lambda m: "" if known_kind(m.group("kind")) else m.group(), text)
+    if (mill := MILL_DAMAGE.fullmatch(text)) and known_kind(mill[5]):
+        return True
     text = REVEAL_COUNT.sub(lambda m: "" if discard_kind(m.group("kind")) not in (None, "type") else m.group(), text)
     for pattern in PLAYED:
         text = pattern.sub("", text)
@@ -1138,6 +1143,11 @@ class Match:
             return 0
         base = attack_damage(atk, n, flip)
         text = atk.get("effect") or ""
+        if m := MILL_DAMAGE.fullmatch(text):
+            hits = atk.get("mill_hits")
+            if hits is None:
+                hits = self.expected_mill_hits(a.owner, m)
+            base = (base if m[4] else 0) + round(int(m[3]) * hits)
         if m := PER_THEIR_BENCH.search(text):
             per = int(m.group(1)) * len(self.t.zone(d.owner, "bench"))
             base = base + per if m.group(2) else per
@@ -1839,7 +1849,7 @@ class Match:
             worth += self.ready_damage(d) * (0.75 if m["two"] else 0.5)
         if DAMAGE_GUARD.search(text):
             worth += self.ready_damage(d)
-        if (m := SELF_MILL.search(text)) and len(t.zone(p, "deck")) <= int(m["count"] or 1) and low < left:
+        if (m := MILL_DAMAGE.fullmatch(text) or SELF_MILL.search(text)) and len(t.zone(p, "deck")) <= int(m["count"] or 1) and low < left:
             worth -= 1000
         if m := MILL.search(text):
             size = len(t.zone(d.owner, "deck"))
@@ -2004,6 +2014,13 @@ class Match:
             if shot := TARGET_DAMAGE.fullmatch(atk.get("effect") or ""):
                 targets = self.damage_targets(a, atk, int(shot["count"]))
                 d, *additional = sorted(targets, key=lambda x: x.zone != "active")
+            if m := MILL_DAMAGE.fullmatch(atk.get("effect") or ""):
+                test = trainers.kind_test(self, m[5])
+                if test:
+                    cards = self.mill(p, m, atk["name"])
+                    if m[2] == "each player's":
+                        cards += self.mill(o, m, atk["name"])
+                    atk = {**atk, "mill_hits": sum(1 for x in cards if test(x))}
             t.hit(a, d)
             if REVEAL_HAND.search(atk.get("effect") or ""):
                 hand = t.zone(o, "hand")
@@ -2024,6 +2041,11 @@ class Match:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
             damage_ko = bool(dmg and d.marks >= self.hp(d))
+            if dmg and d.zone == "active":
+                counters = 2 * sum(self.name(e) == "Spiky Energy" for e in d.attached)
+                if counters:
+                    with t.step(f"Spiky Energy puts {self.plural(counters, 'damage counter')} on {self.name(a)}.", o):
+                        t.mark(a, a.marks + 10 * counters)
             if dmg and d.zone == "active" and self.has_type(d, "R") and not trainers.tool_immune(self, a):
                 if any(kind == "scarf" for kind, _ in trainers.tool_effects(self, d)):
                     with t.step(f"Burning Scarf burns {self.name(a)}.", d.owner):
@@ -2108,6 +2130,19 @@ class Match:
                     return 0.5
         return 0
 
+    def expected_mill_hits(self, p, m):
+        """Estimate matches from deck composition without inspecting the order."""
+        test = trainers.kind_test(self, m[5])
+        if not test:
+            return 0
+        hits = 0
+        for side in ([p, 1 - p] if m[2] == "each player's" else [p]):
+            deck = self.t.zone(side, "deck")
+            if deck:
+                draws = min(len(deck), int(m["count"] or 1))
+                hits += draws * sum(1 for x in deck if test(x)) / len(deck)
+        return hits
+
     def mill(self, p, match, name):
         """Discard from the top, resolving any flips before taking the available cards."""
         t = self.t
@@ -2127,6 +2162,7 @@ class Match:
                 for card in cards:
                     t.reveal(card)
                     t.move(card, "discard")
+        return cards
 
     def move_energy_to_bench(self, a, match):
         t, p = self.t, a.owner
@@ -2339,7 +2375,7 @@ class Match:
                 hand = t.zone(d.owner, "hand")
                 n = next((trainers.count(g) for g in m.groups()[1:] if g), 1)
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
-        if m := SELF_MILL.search(text):
+        if "mill_hits" not in atk and (m := SELF_MILL.search(text)):
             self.mill(a.owner, m, atk.get("name", ""))
         if m := MILL.search(text):
             self.mill(d.owner, m, atk.get("name", ""))
