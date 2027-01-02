@@ -195,6 +195,9 @@ EVOLVE_ATTACK = re.compile(r"Search your deck for a card that evolves from (?:1 
                            r"(?:Then, shuffle your deck|Shuffle your deck afterward)\.")
 # Destructive Flame (Heatmor me06-024, ptcg#59) and its siblings (~300 attacks: Hyper Beam, Pouty Slap, Mach Cut): an Energy
 # off the opponent's Active Pokémon, the attacker's side picking; group 1 the coin, "random" picked at random, "special" only Special
+RETURN_THEIRS = re.compile(
+    r"(?:(You may )put|Put) (an|a|\d+) Energy(?: cards?)? attached to your opponent['’]s Active "
+    r"(?:(Stage [12]) )?Pokémon into their hand\.")
 DISCARD_THEIRS = re.compile(FLIP_IF + r"[Dd]iscard (?:an|(?P<random>a random)|(?P<special>a Special)) Energy(?: card)? (?:from|attached to) "
                             r"(?:your opponent['’]s Active Pokémon|the Defending Pokémon)\.")
 # "Your opponent discards 2 cards from their hand." (Menacing Fangs; Hacking, Team Rocket's Porygon sv10-153, ptcg#60, after its
@@ -465,7 +468,7 @@ PLAYED = [re.compile(x) for x in (
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
-                                                            SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, DISCARD_THEIRS, THEY_DISCARD, EVOLVED_NOTHING, TAILS_NOTHING]     # last: what follows it keeps its ". "
+                                                            SHRED, SWITCH_OUT, SELF_SWITCH, EVOLVE_ATTACK, RETURN_THEIRS, DISCARD_THEIRS, THEY_DISCARD, EVOLVED_NOTHING, TAILS_NOTHING]     # last: what follows it keeps its ". "
 
 
 def switch_out_needs_self_switch(text, s):
@@ -1880,6 +1883,8 @@ class Match:
             worth += 15 * (0.5 if m.group(1) else 1)
         if (m := PILFER.search(text)) and hand:
             worth += 10 * (0.5 if m.group(1) else 1)
+        if (m := RETURN_THEIRS.search(text)) and not self.shielded(d, a):
+            worth += 10 * self.return_energy_count(d, m)
         if (m := DISCARD_THEIRS.search(text)) and self.their_energy_cards(d, m):
             worth += 15 * (0.5 if m.group(1) else 1)
         if m := CURSED_WORDS.search(text):
@@ -2324,6 +2329,8 @@ class Match:
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
         if (m := THEY_DISCARD.search(text)) and t.zone(d.owner, "hand") and (not m.group("if_you_do") or hand_paid):
             self.opponent_discards_from_hand(d.owner, m)
+        if (m := RETURN_THEIRS.search(text)) and not self.shielded(d, a):
+            self.return_their_energy(a.owner, d, m)
         if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
         if m := EVOLVE_ATTACK.search(text):
@@ -2418,6 +2425,39 @@ class Match:
             return
         trainers.do_switch_out(self, a.owner, m, None)
 
+    def energy_removal_order(self, d, cards):
+        def attacks_left(x):
+            rest = [energy_provides(self.raw(e)) for e in d.attached if self.raw(e).get("category") == "Energy" and e is not x]
+            return sum(can_pay(atk.get("cost") or [], rest) for atk in self.attacks(d) if atk)
+        return sorted(cards, key=lambda x: (is_basic_energy(self.raw(x)), attacks_left(x)))
+
+    def return_energy_count(self, d, m):
+        if d.zone != "active" or (m[3] and self.raw(d).get("stage") != m[3].replace(" ", "")):
+            return 0
+        return min(trainers.count(m[2]), len(self.attached_energy(d, None)))
+
+    def return_their_energy(self, p, d, m):
+        t, n = self.t, self.return_energy_count(d, m)
+        if not n:
+            return
+        if m[1]:
+            if p in t.humans:
+                pick = t.choose(p, f"Return {n} Energy from {self.name(d)} to {t.names[d.owner]}'s hand?", [
+                    {"id": "return", "label": "Return Energy"}, {"id": "skip", "label": "Skip"}])
+                if pick == "skip":
+                    return
+            elif d.marks >= self.hp(d):
+                return
+        cards = self.attached_energy(d, None)
+        chosen = cards[:n]
+        if n < len(cards) and len({self.name(x) for x in cards}) > 1:
+            chosen = trainers.choose_cards(self, p, cards, n, f"Choose Energy to return from {self.name(d)}",
+                                           ai=self.energy_removal_order(d, cards)[:n], exact=True)
+        names = ", ".join(self.name(x) for x in chosen)
+        with t.step(f"{t.names[p]} returns {names} from {self.name(d)} to {t.names[d.owner]}'s hand.", p):
+            for energy in chosen:
+                t.move(energy, "hand")
+
     def their_energy_cards(self, d, m):
         """The Energy on the opponent's Active `d` a DISCARD_THEIRS match may discard."""
         return [x for x in d.attached if self.raw(x).get("category") == "Energy" and not (m.group("special") and is_basic_energy(self.raw(x)))]
@@ -2428,13 +2468,10 @@ class Match:
         t, cards = self.t, self.their_energy_cards(d, m)
         if not cards:
             return
-        def attacks_left(x):
-            rest = [energy_provides(self.raw(e)) for e in d.attached if self.raw(e).get("category") == "Energy" and e is not x]
-            return sum(can_pay(atk.get("cost") or [], rest) for atk in self.attacks(d) if atk)
         if m.group("random"):
             got = t.rng.choice(cards)
         else:
-            ai = min(cards, key=lambda x: (is_basic_energy(self.raw(x)), attacks_left(x)))
+            ai = self.energy_removal_order(d, cards)[0]
             many = len({self.name(x) for x in cards}) > 1
             got = trainers.choose_cards(self, p, cards, 1, f"Choose an Energy to discard from {self.name(d)}", ai=[ai], exact=True)[0] if many else ai
         with t.step(f"{t.names[p]} discards {self.name(got)} from {self.name(d)}.", p):
