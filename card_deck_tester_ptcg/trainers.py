@@ -1398,6 +1398,9 @@ BENCH_TOLL = re.compile(r"(?:This card stays in play when you play it\. Discard 
 STADIUMS = [  # (pattern, kind): what a Stadium in play lets each player do on their turn (a move the Match offers), or
     # what it does by being in play: "retreat" (Match.retreat_cost), "bench-toll" (Match.apply_bench_toll)
     (re.compile(r"Once during each player's turn, that player may put a card from their hand on top of their deck\."), "topdeck"),
+    (re.compile(r"You can put this card into play only if you discard a Prism Tower in play, and you can put this card into play "
+                r"during the same turn you play Prism Tower\.\s+Each Mega Floette ex in play \(both yours and your opponent['’]s\) "
+                r"gets \+150 HP\."), "ange"),
     (RETREAT_STADIUM, "retreat"), (RETREAT_NONE_STADIUM, "retreat"), (BENCH_TOLL, "bench-toll"),
 ]
 
@@ -1462,12 +1465,14 @@ def stadium_plan(raw):
     for pat, to in YOU:
         text = re.sub(pat, to, text)
     text = re.sub(r"(?<=[.!] )you\b|^you\b", "You", text)
+    if text == "Discard 2 cards from your hand in order to draw a card.":
+        text = "You can use this card only if you discard 2 other cards from your hand. Draw a card."
     return plan({"id": f"{raw.get('id')}#stadium", "effect": text})
 
 
 def ai_plays_stadium(raw):
     """Whether the AI plays Stadium `raw`: including one that can prevent deck-out."""
-    return stadium_kind(raw) in ("use", "bench-toll", "topdeck")
+    return stadium_kind(raw) in ("use", "bench-toll", "topdeck", "ange")
 
 
 def stadium_kind(raw):

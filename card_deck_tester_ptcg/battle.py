@@ -72,6 +72,13 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
 HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+RETALIATE = re.compile(r"If any of your Pokémon were Knocked Out by damage from an attack during your opponent['’]s last turn, "
+                       r"this attack does (\d+) more damage\.")
+CURSED_EDGE = re.compile(r"Discard all Special Energy from all of your opponent['’]s Pokémon\.")
+CHARM = re.compile(r"During your opponent['’]s next turn, attacks used by the Defending Pokémon do (\d+) less damage "
+                   r"\(before applying Weakness and Resistance\)\.")
+JAMMER = re.compile(r"During your opponent['’]s next turn, they can['’]t play any Pokémon from their hand to evolve their Pokémon\.")
+CHARMED = "Reduced attack damage"
 GUARD = re.compile(r"During your opponent's next turn, this Pokémon takes (\d+) less damage from attacks \(after applying Weakness and "
                    r"Resistance\)\.")
 # Fly (Squawkabilly sv01-162) and its siblings: no damage (and, with "effects of", no effects) from attacks on this
@@ -392,7 +399,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+    + [RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -551,6 +558,8 @@ class Match:
         self.supporter_turn = None
         self.stadium_turn = {}      # player: the turn they last played a Stadium (one a turn)
         self.topdeck_turn = {}      # player: the turn they last used a Stadium's put-a-card-back (once a turn)
+        self.last_attack_ko = {}
+        self.hand_evolution_block = {}
         self.knocked_out_on = {}    # player: the turns any of their Pokémon were Knocked Out ("during your opponent's last turn")
         self.stadium_use = {}       # player: the turn they last used the Stadium in play (trainers.stadium_plan; once a turn)
         self.fuzz = FUZZ
@@ -558,6 +567,19 @@ class Match:
     def stadium(self):
         """The Stadium in play (on either side), or None."""
         return next((x for q in (0, 1) for x in self.t.zone(q, "stadium")), None)
+
+    def stadium_block(self, p, x):
+        here = self.stadium()
+        kind = trainers.stadium_kind(self.raw(x))
+        if not kind:
+            return CANT_PLAY
+        if kind == "ange":
+            return None if here and self.name(here) == "Prism Tower" else "Requires Prism Tower in play"
+        if self.stadium_turn.get(p) == self.t.turn:
+            return "You already played a Stadium this turn"
+        if here and self.name(here) == self.name(x):
+            return f"{self.name(x)} is already in play"
+        return None
 
     def play_stadium(self, p, x):
         """`x` goes into play; the Stadium there before goes to its owner's discard pile."""
@@ -570,6 +592,11 @@ class Match:
             t.played(x)
             t.reveal(x)
         self.stadium_turn[p] = t.turn
+        if old and trainers.stadium_kind(self.raw(old)) == "ange":
+            for side in (p, 1 - p):
+                for pk in t.zone(side, "bench") + t.zone(side, "active"):
+                    if self.name(pk) == "Mega Floette ex" and pk.marks >= self.hp(pk) and self.knock_out(1 - side, pk):
+                        return
 
     def use_stadium(self, p):
         """`p` uses the Stadium in play (trainers.stadium_plan) for this turn."""
@@ -595,10 +622,33 @@ class Match:
         hurt = any(self.is_basic(y) and trainers.bench_toll(self.raw(x), self.raw(y), from_hand=True) for y in hand)
         return 0 if hurt else 0.5
 
+    def ai_ange_floette(self, p):
+        """Replace Prism Tower when the HP bonus helps more of our Pokémon than theirs."""
+        t = self.t
+        hand = t.zone(p, "hand")
+        ange = next((x for x in hand if self.name(x) == "Ange Floette" and trainers.stadium_kind(self.raw(x)) == "ange"), None)
+        if not ange:
+            return False
+
+        def beneficiaries(side):
+            return sum(self.name(x) == "Mega Floette ex" for x in t.zone(side, "active") + t.zone(side, "bench"))
+
+        if beneficiaries(p) <= beneficiaries(1 - p):
+            return False
+        if self.stadium_block(p, ange):
+            tower = next((x for x in hand if self.name(x) == "Prism Tower" and not self.stadium_block(p, x)), None)
+            if not tower:
+                return False
+            self.play_stadium(p, tower)
+        self.play_stadium(p, ange)
+        return True
+
     def ai_stadium(self, p):
         """The AI plays the Stadium in its hand worth the most to use now, if that beats the one in play (never one of
         the same name), then uses the Stadium in play when that is worth something."""
         t, here = self.t, self.stadium()
+        if self.ai_ange_floette(p):
+            return
         if self.stadium_turn.get(p) != t.turn:
             now = self.stadium_worth(p, here) if here and self.stadium_use.get(p) != t.turn else 0
             best = max(((self.stadium_worth(p, x), x) for x in t.zone(p, "hand") if self.raw(x).get("trainerType") == "Stadium"
@@ -606,6 +656,8 @@ class Match:
                        key=lambda vx: vx[0], default=(0, None))
             if best[1] and best[0] > max(now, 0):
                 self.play_stadium(p, best[1])
+                if t.winner is not None:
+                    return
         here = self.stadium()
         if here and trainers.stadium_plan(self.raw(here)) and self.stadium_use.get(p) != t.turn and self.stadium_worth(p, here) > 0:
             self.use_stadium(p)
@@ -627,6 +679,8 @@ class Match:
             if not stadium or (here and self.name(here) == self.name(stadium)):
                 return
             self.play_stadium(p, stadium)
+            if t.winner is not None:
+                return
         self.do_topdeck(p)
 
     def do_topdeck(self, p):
@@ -702,7 +756,12 @@ class Match:
         return self.is_pokemon(piece) and self.raw(piece).get("stage") == "Basic"
 
     def hp(self, piece):
-        return int(self.raw(piece).get("hp") or 0) + trainers.tool_hp(self, piece) + self.ability_hp(piece)
+        hp = int(self.raw(piece).get("hp") or 0) + trainers.tool_hp(self, piece) + self.ability_hp(piece)
+        if self.name(piece) == "Mega Floette ex" and piece.zone in ("active", "bench"):
+            here = self.stadium()
+            if here and trainers.stadium_kind(self.raw(here)) == "ange":
+                hp += 150
+        return hp
 
     def side_abilities(self, piece):
         """(Pokémon, Ability text) for each Ability on `piece`'s side in play that could reach it (its own and its side's)."""
@@ -839,6 +898,8 @@ class Match:
             if n:
                 calc, ops = f"{calc}−{n}", ops + 1
         before = self.less_damage(attacker, defender, "before") if damage and not pierce else 0
+        if damage:
+            before += self.charm_reduction(attacker)
         out = max(0, damage - before) if damage else damage
         less(before)
         for w in (self.raw(defender).get("weaknesses") or []) if damage else []:
@@ -929,6 +990,8 @@ class Match:
             whose = a if own else d if d is not None and m.group(2) in THEIR_ACTIVE else None
             if whose is not None:
                 base += int(m.group(1)) * (whose.marks // 10)
+        if (m := RETALIATE.search(text)) and self.last_attack_ko.get(a.owner) == self.t.turn - 1:
+            base += int(m.group(1))
         if (m := IF_DAMAGED.search(text)) and d.marks:
             base += int(m.group(1))
         if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("evolved_from")):
@@ -1124,6 +1187,8 @@ class Match:
             self.retreat(p)
             self.play_trainers(p, late=True)
             self.prevent_deck_out(p)
+            if t.winner is not None:
+                return
             if t.turn > 1 and self.attack(p) or self.checkup(p):
                 return
             if solo and len(t.own_turns(0)) >= t.solo_turns:
@@ -1346,6 +1411,8 @@ class Match:
         return not m.group("evolved_from") or self.evolved_this_turn(attacker, m.group("evolved_from"))
 
     def evolve(self, p):
+        if self.hand_evolution_block.get(p) == self.t.turn:
+            return
         t = self.t
         changed = True
         while changed:
@@ -1444,6 +1511,10 @@ class Match:
         avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d, atk)
         left = self.hp(d) - d.marks     # damage past what it has left is worth nothing
         worth = min(avg, left) + (100 * prize_value(self.raw(d)) if low >= left else 0)
+        if CURSED_EDGE.search(text):
+            worth += 25 * len(self.special_energy_targets(a))
+        if (m := CHARM.search(text)) and not self.shielded(d, a):
+            worth += min(int(m.group(1)), self.ready_damage(d))
         if m := BENCH_SEARCH.search(text):
             room = 5 - len(t.zone(p, "bench"))
             found = sum(1 for x in t.zone(p, "deck") if self.is_basic(x))
@@ -1553,12 +1624,13 @@ class Match:
                 if dmg:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
+            damage_ko = bool(dmg and d.marks >= self.hp(d))
             if heads is False:                          # tails: nor its effects or costs
                 return False
             self.after_effects(a, atk, coin[0] if coin else None)
             if self.effects(a, d, atk, heads, hand_paid):
                 return True
-        if d.marks >= self.hp(d) and self.knock_out(p, d):
+        if d.marks >= self.hp(d) and self.knock_out(p, d, attack_damage=damage_ko):
             return True
         if a.zone == "active" and a.marks >= self.hp(a):     # e.g. the damage it does to itself
             return self.knock_out(o, a)
@@ -1587,6 +1659,16 @@ class Match:
         """HEAL_OTHERS's damaged Pokémon of `a`'s owner: Benched only, or the Active too."""
         t = self.t
         return [y for y in (t.zone(a.owner, "bench") if m.group(4) else t.zone(a.owner, "active") + t.zone(a.owner, "bench")) if y.marks]
+
+    def charm_reduction(self, attacker):
+        charm = attacker.state.get("charm")
+        return charm[1] if charm and charm[0] == self.t.turn and CHARMED in attacker.tags else 0
+
+    def special_energy_targets(self, a):
+        side = 1 - a.owner
+        return [(pk, e) for pk in self.t.zone(side, "active") + self.t.zone(side, "bench")
+                if not self.shielded(pk, a) for e in pk.attached
+                if self.raw(e).get("category") == "Energy" and not is_basic_energy(self.raw(e))]
 
     def effects(self, a, d, atk, heads=None, hand_paid=False):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
@@ -1633,6 +1715,22 @@ class Match:
             with t.step(f"{'Heads: d' if m.group('flip') else 'D'}uring {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
+        if JAMMER.search(text):
+            self.hand_evolution_block[d.owner] = t.turn + 1
+            with t.step(f"{t.names[d.owner]} can't evolve Pokémon from their hand next turn.", a.owner):
+                pass
+        if (m := CHARM.search(text)) and d.zone == "active" and not self.shielded(d, a):
+            d.state["charm"] = (t.turn + 1, int(m.group(1)))
+            with t.step(f"{self.name(d)}'s attacks do {m.group(1)} less damage next turn.", a.owner):
+                t.tag(d, [c for c in d.tags if c != CHARMED] + [CHARMED])
+        if CURSED_EDGE.search(text):
+            targets = self.special_energy_targets(a)
+            for pk, energy in targets:
+                with t.step(f"{t.names[a.owner]} discards {self.name(energy)} from {self.name(pk)}.", a.owner):
+                    t.move(energy, "discard")
+            for pk in list(t.zone(d.owner, "bench")):
+                if any(x is pk for x, _ in targets) and pk.marks >= self.hp(pk) and self.knock_out(a.owner, pk):
+                    return True
         if (m := PIN.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
             d.state["pinned"] = (t.turn + 1, atk.get("name", ""))
             t.tag(d, [c for c in d.tags if c != PINNED] + [PINNED])
@@ -1672,7 +1770,7 @@ class Match:
                     t.hit(a, x)
                     t.mark(x, x.marks + dmg)
             for x, _ in plan:
-                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(a.owner, x):
+                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(a.owner, x, attack_damage=bool(SNIPE.search(text))):
                     return True
         for pattern, where in ((KNOCK_OFF, "discard"), (PILFER, "deck")):
             if (m := pattern.search(text)) and t.zone(d.owner, "hand") and (not m.group(1) or t.flip(atk.get("name", ""))):
@@ -1752,7 +1850,8 @@ class Match:
         t = self.t
         if m := SNIPE.search(text):
             per, many, hurt_only, by_counter = int(m.group(1)), m.group(2), m.group(3), m.group(4)
-            dmg = lambda x: per * (x.marks // 10) if by_counter else per
+            reduction = self.charm_reduction(a)
+            dmg = lambda x: max(0, (per * (x.marks // 10) if by_counter else per) - reduction)
             what = f"do {per} damage{' for each damage counter on it' if by_counter else ''} to"
         elif m := BENCH_COUNTERS.search(text):
             many, hurt_only, dmg = m.group(2), None, lambda x, n=10 * int(m.group(1)): n
@@ -1894,6 +1993,8 @@ class Match:
             g = x.state.get("guard")
             if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
                 t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
+            if CHARMED in x.tags and x.state["charm"][0] <= t.turn:
+                self.cure(x, CHARMED)
             g = x.state.get("pinned")
             if g and g[0] <= t.turn and PINNED in x.tags:
                 t.tag(x, [c for c in x.tags if c != PINNED])
@@ -1937,7 +2038,7 @@ class Match:
                     return True
         return False
 
-    def knock_out(self, p, d):
+    def knock_out(self, p, d, attack_damage=False):
         """`d` (the other side's) is Knocked Out: `p` takes Prize cards, the other side sends out a new Active
         Pokémon. -> True if the game ended."""
         t = self.t
@@ -1947,6 +2048,8 @@ class Match:
         with t.step(f"{self.name(d)} is Knocked Out.", o):
             t.move(d, "discard", spill=True)
         self.knocked_out_on.setdefault(o, set()).add(t.turn)
+        if attack_damage:
+            self.last_attack_ko[o] = t.turn
         with t.step(f"{t.names[p]} takes {self.plural(prizes, 'Prize card')}.", p):
             t.draw(p, prizes, src="prizes", dst="hand")
         if not t.zone(p, "prizes"):
@@ -2008,7 +2111,8 @@ class Match:
                 for pk in in_play:
                     if raw.get("evolveFrom") != self.name(pk):
                         continue
-                    off = ("No evolving on either player's first turn" if t.turn <= 2 else
+                    off = ("An attack prevents evolving from your hand this turn" if self.hand_evolution_block.get(p) == t.turn else
+                           "No evolving on either player's first turn" if t.turn <= 2 else
                            f"{self.name(pk)} came into play this turn" if pk.state.get("in", 0) >= t.turn else None)
                     add(f"evolve:{x.uid}:{pk.uid}", f"Evolve {self.name(pk)} into {self.name(x)}", [x, pk], off, group="Evolve",
                         short=f"Evolve {self.name(pk)}")
@@ -2034,10 +2138,8 @@ class Match:
                 gap = {"report": report_url(raw, raw.get("name"), raw.get("effect"), chosen=note)} if note else unsupported(not trainers.plan(raw), raw)
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", preview=True, **({"note": note} if note else {}), **gap)
             elif raw.get("trainerType") == "Stadium":
-                here, known = self.stadium(), trainers.stadium_kind(raw)
-                off = (CANT_PLAY if not known else
-                       "You already played a Stadium this turn" if self.stadium_turn.get(p) == t.turn else
-                       f"{self.name(x)} is already in play" if here and self.name(here) == self.name(x) else None)
+                known = trainers.stadium_kind(raw)
+                off = self.stadium_block(p, x)
                 add(f"stadium:{x.uid}", f"Play {self.name(x)}", [x], off, short="Play", preview=True, **unsupported(not known, raw))
             elif raw.get("trainerType"):
                 add(f"trainer:{x.uid}", f"Play {self.name(x)}", [x], CANT_PLAY, **unsupported(True, raw))
@@ -2131,6 +2233,8 @@ class Match:
                 energy_done = True
             elif kind == "stadium":
                 self.play_stadium(p, x)
+                if t.winner is not None:
+                    return True
             elif kind == "ability":
                 trainers.use_ability(self, p, x, int(ids[1]))
                 if t.winner is not None:     # a Knock Out it made (Adrena-Brain) took the last Prize card
