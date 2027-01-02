@@ -20,7 +20,7 @@ from urllib.parse import quote, urlencode
 from card_deck_tester.battle import BattleZone
 
 from . import trainers
-from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides, is_basic_energy
+from .rules import SYMBOL_TYPE, TYPE_SYMBOL, energy_provides, has_paradox_trait, is_basic_energy
 from .turns import can_pay
 
 ZONES = [BattleZone("deck", "Deck", "pile", hidden=True, area="right", line=0),
@@ -152,20 +152,6 @@ BENCH_SEARCH = re.compile(r"Search your deck for (?:up to (\d+)|a|an|(\d+)) (Bas
 # Energy from the discard pile onto your Pokémon, in every wording but those naming one Pokémon or group (214 attacks in TCGdex):
 # group 2/3 the count (up to / exactly; neither: 1), 5/6 its type ({R} or Fire: a basic one), 7 where it goes
 # Where an attack's Energy goes, besides this Pokémon (DISCARD_ATTACH, DECK_ATTACH): a person picks each Pokémon
-# TCGdex does not currently expose the printed Ancient/Future characteristic, so keep the
-# exact Future Pokémon printings here for attack target filtering (not name-based: earlier
-# printings of the same Pokémon may not have the characteristic).
-FUTURE_IDS = frozenset(
-    [f"sv08.5-{n:03}" for n in (31, 32, 46, 154, 157, 158, 176)]
-    + [f"sv08-{n:03}" for n in (55, 69, 132)]
-    + [f"sv07-{n:03}" for n in (71,)]
-    + [f"sv06.5-{n:03}" for n in (9,)]
-    + [f"sv06-{n:03}" for n in (19, 62, 77, 196)]
-    + [f"sv05-{n:03}" for n in (25, 61, 62, 79, 80, 81, 99, 118, 121, 122, 139, 186, 191, 192, 203, 206, 207, 213, 216, 217)]
-    + [f"sv04.5-{n:03}" for n in (66,)]
-    + [f"sv04-{n:03}" for n in (28, 56, 70, 89, 158, 187, 216, 223, 225, 248, 249, 261)]
-    + [f"svp-{n:03}" for n in (58, 66, 68, 73, 92, 98, 128, 146, 147)]
-)
 _ONTO = (r"1 of your Benched Pokémon|1 of your Pokémon|your Benched Pokémon in any way you like|your Pokémon in any way you like|"
          r"any of your Pokémon in any way you like|your Pokémon V in any way you like|your Future Pokémon in any way you like")
 DISCARD_ATTACH = re.compile(r"(?:^|(?<=\. ))Attach (a|an|up to (\d+)|(\d+)) ((?:[Bb]asic )?(?:\{([A-Z])\} |(Grass|Fire|Water|Lightning|Psychic|"
@@ -1769,7 +1755,7 @@ class Match:
         if "Pokémon V" in where:       # Trinity Nova: VMAX, VSTAR and V-UNION are Pokémon V too
             onto = [x for x in onto if re.search(r" V(?:MAX|STAR|-UNION)?$", self.name(x))]
         elif "Future Pokémon" in where:
-            onto = [x for x in t.zone(p, "active") + bench if self.raw(x).get("id") in FUTURE_IDS]
+            onto = [x for x in onto if has_paradox_trait(self.raw(x), "Future")]
         extra = {}     # what the plan has put on each so far
 
         def gain(e, pk):
