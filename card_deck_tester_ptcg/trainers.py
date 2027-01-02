@@ -1256,6 +1256,25 @@ def do_boost(mt, p, m, card):
     mt.boosts.setdefault(p, []).append((mt.t.turn, m))
 
 
+EX_SHIELD = "Protected from Pokémon ex"
+
+
+def ex_shield_worth(mt, p, m, card):
+    if not mt.t.zone(p, "active") and not mt.t.zone(p, "bench"):
+        return None
+    return 5 if any(mt.active_is(x, "Pokémon ex") for x in mt.t.zone(1 - p, "active")) else 0
+
+
+def do_ex_shield(mt, p, m, card):
+    t = mt.t
+    targets = t.zone(p, "active") + t.zone(p, "bench")
+    x = pick_in_play(mt, p, targets, "Choose a Pokémon to protect from Pokémon ex", "Protect", targets[0])
+    with t.step(f"{mt.name(card)} protects {mt.name(x)} from attacks by Pokémon ex next turn.", p):
+        x.state["ex_shield"] = t.turn + 1
+        t.looks[EX_SHIELD] = "shield"
+        t.tag(x, x.tags + [EX_SHIELD])
+
+
 EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You can (?:use|play) this card only if you discard (another card|\d+ other cards) from your hand\.", cost_worth, do_cost, False),
     (r"You can (?:use|play) this card only when it is the last card in your hand\.", lambda mt, p, m, c: 0.0 if last_can(mt, p, m, c) else None,
@@ -1272,6 +1291,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"If you use this Ability, this Pokémon is Knocked Out\.", self_ko_worth, do_self_ko, False),
     (r"Put (\d+|a) damage counters? on this Pokémon\.", lambda mt, p, m, c: -num(m.group(1)) / 4 if self_damage_can(mt, p, m, c) else None,
      do_self_damage, False),                   # an Ability's "put N damage counters on this Pokémon. If you do, ..."
+    (r"Choose 1 of your Pokémon in play\. During your opponent['’]s next turn, prevent all damage from and effects of attacks "
+     r"done to that Pokémon by your opponent['’]s Pokémon ex\.", ex_shield_worth, do_ex_shield, True),
     *[(pat, lambda mt, p, m, c, test=test: 0.0 if test(mt, p, m, c) else None, do, False) for pat, test, _, do in CONDS],
     (rf"Heal (\d+) damage from {HEAL_WHO}\.", heal_worth, do_heal, False),
     (r"Remove (?:up to )?(\d+|a|an) damage counters? from (1 of your Pokémon|each of your Pokémon that has any damage counters on it)"

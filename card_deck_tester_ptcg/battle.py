@@ -837,6 +837,10 @@ class Match:
                 less(v)
                 self.why.append(f"{r['type']} Resistance −{v}")
                 break
+        if out and not pierce and self.ex_shielded(defender, attacker):
+            self.why.append(f"{self.name(defender)} is protected from Pokémon ex")
+            self.calc = None
+            return 0
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
         if out and guard and guard[0] == self.t.turn and not pierce:
             out = 0 if guard[1] is None else max(0, out - guard[1])
@@ -860,10 +864,15 @@ class Match:
             return int(m.group(2) or 1)
         return max(0, (int(m.group(3)) if m.group(3) else len(self.t.zone(1 - p, "hand"))) - hand)
 
-    def shielded(self, piece):
+    def ex_shielded(self, piece, attacker):
+        return (piece.state.get("ex_shield") == self.t.turn and trainers.EX_SHIELD in piece.tags
+                and attacker.owner != piece.owner and self.active_is(attacker, "Pokémon ex"))
+
+    def shielded(self, piece, attacker=None):
         """Whether the effects of attacks done to `piece` are prevented this turn (PROTECT)."""
         guard = piece.state.get("guard")
-        return bool(guard and guard[0] == self.t.turn and guard[2])
+        return bool(guard and guard[0] == self.t.turn and guard[2]) or (
+            attacker is not None and self.ex_shielded(piece, attacker))
 
     def knocks_out(self, a, d):
         """Whether `a` can Knock Out `d` now, even with every coin tails."""
@@ -1451,7 +1460,7 @@ class Match:
             worth -= 100 * prize_value(self.raw(a)) if a.marks + hurt >= self.hp(a) else hurt * 0.7
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
-            if trainers.tool_immune(self, onto):
+            if trainers.tool_immune(self, onto) or (onto is d and self.shielded(d, a)):
                 continue
             sign = -1 if onto is a else 1
             if not self.evolved_as_needed(a, m):
@@ -1496,7 +1505,11 @@ class Match:
             self.reveal_for(a, atk)                     # "Reveal any number of ... from your hand": counted by its damage
             if g := GUST_ATTACK.search(atk.get("effect") or ""):
                 if t.zone(o, "bench"):
-                    d = self.attack_gust(p, a, atk, n)
+                    target = self.attack_gust(p, a, atk, n)
+                    if target is None:
+                        atk = {**atk, "effect": ""}
+                    else:
+                        d = target
                 else:                                   # no Bench: no new Active Pokémon to do the damage to, or Confuse
                     atk = {**atk, "effect": ""}
             t.hit(a, d)
@@ -1531,13 +1544,16 @@ class Match:
 
     def attack_gust(self, p, a, atk, n):
         """`a`'s attack brings 1 of the other side's Benched Pokémon into their Active Spot (GUST_ATTACK): a person picks,
-        the AI takes one the attack Knocks Out (most Prize cards first), else the one nearest a Knock Out. -> it."""
+        the AI takes one the attack Knocks Out (most Prize cards first), else the one nearest a Knock Out. Returns None if protection prevents the switch."""
         t, o = self.t, 1 - p
         bench = t.zone(o, "bench")
         def left(x):
             return self.hp(x) - x.marks - self.adjusted(self.damage(a, x, atk, n, lambda: False), a, x, atk)
-        ai = min(bench, key=lambda x: (left(x) > 0, -prize_value(self.raw(x)) if left(x) <= 0 else left(x)))
+        available = [x for x in bench if not self.ex_shielded(x, a)]
+        ai = min(available or bench, key=lambda x: (left(x) > 0, -prize_value(self.raw(x)) if left(x) <= 0 else left(x)))
         x = trainers.pick_in_play(self, p, bench, f"Choose the Pokémon to bring into {t.names[o]}'s Active Spot", "Bring in", ai)
+        if self.ex_shielded(x, a):
+            return None
         with t.step(f"(bringing {self.name(x)} into {t.names[o]}'s Active Spot)"):
             t.swap(t.zone(o, "active")[0], x)
         return x
@@ -1573,7 +1589,7 @@ class Match:
                     t.mark(y, max(0, y.marks - n))
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
-            if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)) \
+            if onto.zone != "active" or (onto is d and self.shielded(d, a)) or (m.group("flip") and not won(m)) \
                     or not self.evolved_as_needed(a, m):
                 continue
             if trainers.tool_immune(self, onto):
@@ -1595,19 +1611,19 @@ class Match:
             with t.step(f"{'Heads: d' if m.group('flip') else 'D'}uring {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
-        if (m := PIN.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
+        if (m := PIN.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
             d.state["pinned"] = (t.turn + 1, atk.get("name", ""))
             t.tag(d, [c for c in d.tags if c != PINNED] + [PINNED])
             with t.step(f"During {t.names[d.owner]}'s next turn, {self.name(d)} can't retreat.", a.owner):
                 pass
-        if (m := NO_ATTACH.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
+        if (m := NO_ATTACH.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group("coin") or won(m) == (m.group("coin") == "heads")):
             d.state["no_attach"] = (t.turn + 1, atk.get("name", ""))
             t.tag(d, [c for c in d.tags if c != NO_ENERGY] + [NO_ENERGY])
             with t.step(f"During {t.names[d.owner]}'s next turn, no Energy can be attached to {self.name(d)}.", a.owner):
                 pass
         if (m := DRAW.search(text)) and (n := self.draw_count(a.owner, m)) and t.zone(a.owner, "deck"):
             trainers.draw(self, a.owner, n)
-        if (m := STRIKE_DOWN.search(text)) and not self.shielded(d) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
+        if (m := STRIKE_DOWN.search(text)) and not self.shielded(d, a) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
             with t.step(f"{self.name(d)} has {d.marks // 10} damage counters, so it is Knocked Out.", a.owner):
                 t.mark(d, self.hp(d))
         if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
@@ -1645,13 +1661,13 @@ class Match:
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
         if (m := THEY_DISCARD.search(text)) and t.zone(d.owner, "hand") and (not m.group("if_you_do") or hand_paid):
             self.opponent_discards_from_hand(d.owner, m)
-        if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)):
+        if (m := DISCARD_THEIRS.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group(1) or won(m)):
             self.discard_their_energy(a.owner, d, m)
         if m := EVOLVE_ATTACK.search(text):
             trainers.evolve_from_deck(self, a.owner, only=a if m.group("self") else None)
         s = SELF_SWITCH.search(text)
         switched = bool(s) and a.zone == "active" and self.switch_self(a, atk, s)
-        if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \
+        if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \
                 and (switched or not switch_out_needs_self_switch(text, s)):
             self.switch_out_defender(a, d, atk, m)
 
@@ -1721,7 +1737,8 @@ class Match:
             what = f"put {self.plural(int(m.group(1)), 'damage counter')} on"
         else:
             return []
-        bench = [x for x in t.zone(1 - a.owner, "bench") if (not hurt_only or x.marks) and dmg(x)]
+        bench = [x for x in t.zone(1 - a.owner, "bench") if (not hurt_only or x.marks) and dmg(x)
+                 and (ask and a.owner in t.humans or not self.ex_shielded(x, a))]
         if many != "each":
             left = lambda x: self.hp(x) - x.marks
             bench = sorted(bench, key=lambda x: (dmg(x) >= left(x), prize_value(self.raw(x)) if dmg(x) >= left(x) else 0,
@@ -1737,7 +1754,7 @@ class Match:
                 bench = picked
             else:
                 bench = bench[:k]
-        return [(x, dmg(x)) for x in bench]
+        return [(x, dmg(x)) for x in bench if not self.ex_shielded(x, a)]
 
     def discard_attach_plan(self, a, m, ask=False, zone="discard"):
         """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m` (`zone` "deck": from the
@@ -1848,6 +1865,10 @@ class Match:
         """At a turn's end: the protection that lasted for it comes off its Pokémon."""
         t = self.t
         for x in t.pieces.values():
+            if x.state.get("ex_shield", t.turn + 1) <= t.turn:
+                del x.state["ex_shield"]
+                if trainers.EX_SHIELD in x.tags:
+                    t.tag(x, [c for c in x.tags if c != trainers.EX_SHIELD])
             g = x.state.get("guard")
             if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
                 t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
