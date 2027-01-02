@@ -72,6 +72,14 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
 HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+COPY_ATTACK = re.compile(
+    r"^(?:(?P<flip>Flip a coin\. If heads, )|(?P<empty>If you have no cards in your hand, ))?[Cc]hoose "
+    r"(?:an attack from 1 of your opponent['’]s Pokémon in play|1 of your opponent['’]s (?P<active>Active) Pokémon['’]s attacks|"
+    r"1 of your Benched (?P<owner>[A-Z][\w-]*['’]s) Pokémon['’]s attacks) and use it as this attack\.$")
+BENCH_ENERGY = re.compile(r"For each of your Benched (?P<who>Pokémon|[A-Z][\w-]*), search your deck for a Basic "
+                          r"\{(?P<type>[GRWLPFDMY])\} Energy card and attach it to that (?P=who)\. Then, shuffle your deck\.")
+OWN_BENCH_DAMAGE = re.compile(r"(?:^|(?<=\. ))This attack (?:also )?does (\d+) damage to (each|\d+) of your Benched Pokémon\."
+                              r"(?: (?:<em>)?\(Don['’]t apply Weakness and Resistance for Benched Pokémon\.\)(?:</em>)?)?")
 OWN_STADIUM = re.compile(r"If you have a Stadium in play, this attack does (\d+) more damage\.")
 EXTRA_SNIPE = re.compile(r"If this Pokémon has at least (\d+) extra Energy attached \(in addition to this attack['’]s cost\), "
                          r"this attack also does (\d+) damage to 1 of your opponent['’]s Benched Pokémon\. "
@@ -435,7 +443,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
+    + [COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
        OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
        TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
@@ -1654,11 +1662,48 @@ class Match:
             return boosted
         return atk
 
+    def copy_options(self, a, match):
+        """The copied attack uses the attacker's own board and skips the source's Energy cost."""
+        t, p = self.t, a.owner
+        if match["empty"] and t.zone(p, "hand"):
+            return []
+        if match["owner"]:
+            owner = match["owner"].replace("’", "'") + " "
+            sources = [x for x in t.zone(p, "bench") if self.name(x).replace("’", "'").startswith(owner)]
+        else:
+            sources = list(t.zone(1 - p, "active"))
+            if not match["active"]:
+                sources.extend(t.zone(1 - p, "bench"))
+        return [(x, move) for x in sources for move in self.attacks(x)
+                if not COPY_ATTACK.fullmatch(move.get("effect") or "")]
+
+    def choose_copy(self, a, d, atk, match):
+        t, p = self.t, a.owner
+        with t.step(f"{self.name(a)} uses {atk['name']}.", p):
+            t.reveal(a, atk["name"])
+            if match["flip"] and not t.flip(atk["name"]):
+                with t.step("Tails. The attack does nothing."):
+                    return None
+            options = self.copy_options(a, match)
+            if not options:
+                with t.step("No attack can be copied."):
+                    return None
+            choice = t.choose(p, "Choose an attack to copy", [
+                {"id": f"copy:{i}", "label": f"{self.name(x)} — {move['name']}", "uids": [x.uid],
+                 **({} if effect_played(move) else {"note": "Only the supported parts of this attack will be played"})}
+                for i, (x, move) in enumerate(options)])
+            if choice:
+                return options[int(choice.split(":")[1])][1]
+            return max(options, key=lambda pair: self.attack_worth(a, d, pair[1]))[1]
+
     def attack_worth(self, a, d, atk):
         """What `a` using `atk` on `d` is worth to the AI, in about points of damage: its damage, a Knock Out (even
         with every coin tails) by the Prize cards it takes, and what its effects do for or cost it."""
         t, text, p = self.t, atk.get("effect") or "", a.owner
         n = len(self.energies(a))
+        if m := COPY_ATTACK.fullmatch(text):
+            values = (self.attack_worth(a, d, move) for _, move in self.copy_options(a, m))
+            return max(values, default=0) * (0.5 if m["flip"] else 1)
         if m := OPTIONAL_LOCK.fullmatch(text):
             atk = self.lariat_choice(a, d, atk, int(m[1]))
         if shot := TARGET_DAMAGE.fullmatch(text):
@@ -1693,6 +1738,9 @@ class Match:
             worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
         if m := DISCARD_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m))
+        if m := BENCH_ENERGY.search(text):
+            cards, targets = self.bench_energy_options(a, m)
+            worth += 12 * min(len(cards), len(targets))
         if m := DECK_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m, zone="deck"))
         if m := COLORFUL_CATCH.search(text):
@@ -1710,7 +1758,8 @@ class Match:
             v = trainers.draw_worth(self, p, n, len(t.zone(p, "hand")))
             worth += -40 if v is None else 8 * v
         for x, dmg in self.snipe_plan(a, atk):
-            worth += min(dmg, self.hp(x) - x.marks) + (100 * prize_value(self.raw(x)) if x.marks + dmg >= self.hp(x) else 0)
+            value = min(dmg, self.hp(x) - x.marks) + (100 * prize_value(self.raw(x)) if x.marks + dmg >= self.hp(x) else 0)
+            worth += -value if x.owner == p else value
         hand = len(t.zone(d.owner, "hand"))
         if (m := KNOCK_OFF.search(text)) and hand:
             worth += 15 * (0.5 if m.group(1) else 1)
@@ -1771,6 +1820,10 @@ class Match:
             with t.step(f"{self.name(a)} is Confused: tails, so instead of {atk.get('name')} it does 30 damage to itself.", p):
                 t.mark(a, a.marks + 30, by="Confused")
             return a.marks >= self.hp(a) and self.knock_out(o, a)
+        if m := COPY_ATTACK.fullmatch(atk.get("effect") or ""):
+            atk = self.choose_copy(a, d, atk, m)
+            if atk is None:
+                return False
         if why := self.does_nothing(a, atk):
             with t.step(f"{self.name(a)} uses {atk.get('name')}, which does nothing: {why}.", p):
                 t.reveal(a, atk.get("name", ""))
@@ -2044,8 +2097,11 @@ class Match:
             with t.step(f"{t.names[a.owner]} attaches {', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan)} from their discard pile.", a.owner):
                 for e, pk in plan:
                     t.attach(e, pk)
-        if m := DECK_ATTACH.search(text):
-            plan = self.discard_attach_plan(a, m, ask=True, zone="deck")
+        if m := BENCH_ENERGY.search(text) or DECK_ATTACH.search(text):
+            if m.re is BENCH_ENERGY:
+                plan = self.bench_energy_plan(a, m)
+            else:
+                plan = self.discard_attach_plan(a, m, ask=True, zone="deck")
             with t.step(f"{t.names[a.owner]} searches their deck and attaches "
                         f"{', '.join(f'{self.name(e)} to {self.name(pk)}' for e, pk in plan) or 'nothing'}.", a.owner):
                 for e, pk in plan:
@@ -2057,7 +2113,7 @@ class Match:
                     t.hit(a, x)
                     t.mark(x, x.marks + dmg)
             for x, _ in plan:
-                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(a.owner, x, attack_damage=not BENCH_COUNTERS.search(text)):
+                if x.zone == "bench" and x.marks >= self.hp(x) and self.knock_out(1 - x.owner, x, attack_damage=not BENCH_COUNTERS.search(text)):
                     return True
         for pattern, where in ((KNOCK_OFF, "discard"), (PILFER, "deck")):
             if (m := pattern.search(text)) and t.zone(d.owner, "hand") and (not m.group(1) or t.flip(atk.get("name", ""))):
@@ -2187,17 +2243,21 @@ class Match:
             t.move(got, "discard")
 
     def snipe_plan(self, a, atk, ask=False):
-        """[(the other side's Benched Pokémon, damage to it)] for Bench effects of `atk`: all of them for
+        """[(Benched Pokémon, damage to it)] for Bench effects of `atk`: all of them for
         \"each\", else those it Knocks Out (most Prize cards first), then those it does most damage to. With `ask`, a
         person playing `a`'s side picks each of the 1, 2 or 3 (Stony Kick, Stonjourner me01-081: ptcg#25)."""
         t = self.t
         text = atk.get("effect") or ""
         extra = EXTRA_SNIPE.fullmatch(text)
-        if extra or (m := SNIPE.search(text)):
+        own = OWN_BENCH_DAMAGE.search(text)
+        side = a.owner if own else 1 - a.owner
+        if extra or own or (m := SNIPE.search(text)):
             if extra:
                 if len(self.energies(a)) < len(atk.get("cost") or []) + int(extra[1]):
                     return []
                 per, many, hurt_only, by_counter = int(extra[2]), "1", False, False
+            elif own:
+                per, many, hurt_only, by_counter = int(own[1]), own[2], False, False
             else:
                 per, many, hurt_only, by_counter = int(m[1]), m[2], m[3], m[4]
             reduction = self.charm_reduction(a)
@@ -2208,24 +2268,46 @@ class Match:
             what = f"put {self.plural(int(m.group(1)), 'damage counter')} on"
         else:
             return []
-        bench = [x for x in t.zone(1 - a.owner, "bench") if (not hurt_only or x.marks) and dmg(x)
+        bench = [x for x in t.zone(side, "bench") if (not hurt_only or x.marks) and dmg(x)
                  and (ask and a.owner in t.humans or not self.ex_shielded(x, a))]
         if many != "each":
             left = lambda x: self.hp(x) - x.marks
             bench = sorted(bench, key=lambda x: (dmg(x) >= left(x), prize_value(self.raw(x)) if dmg(x) >= left(x) else 0,
-                                                 min(dmg(x), left(x)), -left(x)), reverse=True)     # ties: the nearest a Knock Out
+                                                 min(dmg(x), left(x)), -left(x)), reverse=not own)     # ties: the nearest a Knock Out
             k = min(int(many), len(bench))
             if ask and a.owner in t.humans:
                 picked = []
                 for i in range(k):
                     rest = [x for x in bench if x not in picked]
                     picked.append(trainers.pick_in_play(
-                        self, a.owner, rest, f"Choose the Pokémon on {t.names[1 - a.owner]}'s Bench to {what}"
+                        self, a.owner, rest, f"Choose the Pokémon on {t.names[side]}'s Bench to {what}"
                         + (f" ({i + 1} of {k})" if k > 1 else ""), "Hit", rest[0]))
                 bench = picked
             else:
                 bench = bench[:k]
         return [(x, dmg(x)) for x in bench if not self.ex_shielded(x, a)]
+
+    def bench_energy_options(self, a, match):
+        t, p = self.t, a.owner
+        targets = [x for x in t.zone(p, "bench") if not self.no_attach(x)
+                   and (match["who"] == "Pokémon" or self.name(x) == match["who"])]
+        deck = t.zone(p, "deck")
+        cards = [x for x in deck if is_basic_energy(self.raw(x)) and match["type"] in energy_provides(self.raw(x))]
+        return cards, targets
+
+    def bench_energy_plan(self, a, match):
+        """Choose at most one matching Basic Energy per eligible Benched Pokémon."""
+        cards, targets = self.bench_energy_options(a, match)
+        if not targets:
+            return []
+        chosen = trainers.choose_cards(self, a.owner, cards, len(targets), "Choose Basic Energy for your Bench",
+                                       among=self.t.zone(a.owner, "deck"), kind=f"Basic {SYMBOL_TYPE[match['type']]} Energy")
+        plan = []
+        for card in chosen:
+            target = trainers.attach_target(self, a.owner, card, targets, f"Attach {self.name(card)} to which Pokémon?")
+            targets.remove(target)
+            plan.append((card, target))
+        return plan
 
     def discard_attach_plan(self, a, m, ask=False, zone="discard"):
         """[(Energy card in the discard pile, Pokémon it goes onto)] for DISCARD_ATTACH match `m` (`zone` "deck": from the
