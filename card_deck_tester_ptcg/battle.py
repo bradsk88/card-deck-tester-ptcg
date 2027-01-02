@@ -72,6 +72,12 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
 HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+DROP_SHOT = re.compile(r"Discard all Energy from this Pokémon, and this attack does (\d+) damage to 1 of your opponent['’]s Pokémon\. "
+                       r"\(Don['’]t apply Weakness and Resistance for Benched Pokémon\.\)")
+CURSED_WORDS = re.compile(r"Your opponent chooses (\d+) cards from their hand and shuffles those cards into their deck\.")
+BECKON = re.compile(r"Put a Supporter card from your discard pile into your hand\.")
+BASIC_GUARD = re.compile(r"During your opponent['’]s next turn, prevent all damage done to this Pokémon by attacks from Basic Pokémon\.")
+BASIC_SHIELD = "No damage from Basic Pokémon"
 RETALIATE = re.compile(r"If any of your Pokémon were Knocked Out by damage from an attack during your opponent['’]s last turn, "
                        r"this attack does (\d+) more damage\.")
 CURSED_EDGE = re.compile(r"Discard all Special Energy from all of your opponent['’]s Pokémon\.")
@@ -262,6 +268,7 @@ LESS_DAMAGE = [(re.compile(pat), scope, when) for pat, scope, when in [
      r"your opponent's Active Pokémon's attacks do) (?P<n>\d+) less damage \(before applying Weakness and Resistance\)\.", "all", "before"),
 ]]
 MORE_HP = [(re.compile(pat), scope) for pat, scope in [
+    (r"If this Pokémon has a (?P<tool>Burning Scarf) attached, it gets \+(?P<n>\d+) HP\.", "self"),
     (r"If this Pokémon has any Special Energy attached(?: to it)?, it gets \+(?P<n>\d+) HP\.", "self"),
     (rf"This Pokémon gets \+(?P<n>\d+) HP for each {_TYPE} Energy attached to it\.", "self"),
     (rf"If this Pokémon has (?P<k>\d+) or more {_TYPE} Energy attached(?: to it)?, it gets \+(?P<n>\d+) HP\.", "self"),
@@ -399,7 +406,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+    + [DROP_SHOT, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -420,6 +427,8 @@ def attack_damage(attack, energy_count, flip):
     m = re.match(r"\d+", str(attack.get("damage") or ""))
     text = attack.get("effect") or ""
     base = int(m.group()) if m else int(g.group(1)) if (g := GUST_ATTACK.search(text)) and g.group(1) else 0
+    if shot := DROP_SHOT.fullmatch(text):
+        return int(shot.group(1))
     if m2 := TIERS.search(text):
         n = int(m2.group(1))
         heads, out = sum(flip() for _ in range(n)), base
@@ -612,6 +621,15 @@ class Match:
         pl = trainers.stadium_plan(self.raw(x))
         if pl:
             return trainers.worth(self, p, x, pl) or 0
+        if trainers.stadium_kind(self.raw(x)) == "retreat":
+            active = self.t.zone(p, "active")
+            if not active or not self.t.zone(p, "bench") or self.free_retreat(active[0]):
+                return 0
+            raw = self.raw(active[0])
+            change = trainers.stadium_retreat(self.raw(x), raw)
+            cost = int(raw.get("retreat") or 0)
+            new_cost = 0 if change == "none" else max(0, cost + (change or 0))
+            return max(0, cost - new_cost)
         if trainers.stadium_kind(self.raw(x)) == "bench-toll":
             return self.bench_toll_worth(p, x)
         return 0
@@ -783,7 +801,9 @@ class Match:
                     continue
                 n, typed = int(m.group("n")), [m.group(k) for k in range(1, m.re.groups + 1) if k not in m.re.groupindex.values()]
                 sym = typed and (typed[0] or TYPE_SYMBOL.get(typed[1] or "", "?"))
-                if "Special" in pat.pattern:
+                if tool := m.groupdict().get("tool"):
+                    more += n if any(self.name(e) == tool for e in piece.attached) else 0
+                elif "Special" in pat.pattern:
                     more += n if any(self.raw(e).get("category") == "Energy" and not trainers.is_basic_energy(self.raw(e))
                                      for e in piece.attached) else 0
                 elif "for each" in pat.pattern:
@@ -902,7 +922,8 @@ class Match:
             before += self.charm_reduction(attacker)
         out = max(0, damage - before) if damage else damage
         less(before)
-        for w in (self.raw(defender).get("weaknesses") or []) if damage else []:
+        apply_types = damage and not (defender.zone == "bench" and atk and DROP_SHOT.fullmatch(atk.get("effect") or ""))
+        for w in (self.raw(defender).get("weaknesses") or []) if apply_types else []:
             if w.get("type") in types:
                 v = str(w.get("value") or "×2")
                 if v.startswith("+"):
@@ -912,7 +933,7 @@ class Match:
                 ops += 1
                 self.why.append(f"{w['type']} Weakness {v.replace('x', '×')}")
                 break
-        for r in (self.raw(defender).get("resistances") or []) if damage else []:
+        for r in (self.raw(defender).get("resistances") or []) if apply_types else []:
             if r.get("type") in types:
                 v = abs(int(str(r.get("value") or "-30").replace("−", "-")))
                 out = max(0, out - v)
@@ -921,6 +942,11 @@ class Match:
                 break
         if out and not pierce and self.ex_shielded(defender, attacker):
             self.why.append(f"{self.name(defender)} is protected from Pokémon ex")
+            self.calc = None
+            return 0
+        if (out and not pierce and BASIC_SHIELD in defender.tags
+                and defender.state.get("basic_guard") == self.t.turn and self.is_basic(attacker)):
+            self.why.append(f"{self.name(defender)} is protected from Basic Pokémon")
             self.calc = None
             return 0
         guard = defender.state.get("guard")      # (the turn it lasts for, how much less (None: all), effects too)
@@ -1019,6 +1045,8 @@ class Match:
             base += int(m.group(1))
         if (m := IF_FEW_IN_HAND.search(text)) and len(hand) <= int(m.group(1)):
             base += int(m.group(2))
+        if d.zone == "bench" and DROP_SHOT.fullmatch(text):
+            return base
         return base + trainers.tool_damage(self, a, d) if base else base
 
     def discard_count(self, p, m):
@@ -1233,6 +1261,11 @@ class Match:
             free = [pk for pk in t.zone(p, "active") + t.zone(p, "bench") if not trainers.tool_why_not(self, tool, pk)]
             if not free:
                 continue
+            if self.name(tool) == "Burning Scarf":
+                fire = [x for x in free if self.has_type(x, "R")]
+                if not fire:
+                    continue
+                free = [x for x in fire if any("Burning Scarf" in ability_text(ab) for ab in self.raw(x).get("abilities") or [])] or fire
             pk = max(free, key=lambda x: (x.zone == "active", self.best_attack_need(x)[1]))
             self.attach_tool(p, tool, pk)
 
@@ -1254,6 +1287,8 @@ class Match:
         """The attacker's own effects: discarding Energy from it, not attacking next turn. `coin`: the attack's coin
         (True heads) if it already flipped one, for an "If tails" of its own."""
         t, text = self.t, atk.get("effect") or ""
+        if DROP_SHOT.fullmatch(text):
+            text = "Discard all Energy from this Pokémon."
         for pattern, zone in ((DISCARD, "discard"), (TO_HAND, "hand")):
             if m := pattern.search(text):
                 self.energy_off(a, atk, m, zone)
@@ -1502,11 +1537,29 @@ class Match:
     def ready_damage_of(self, a, atk):
         return not self.does_nothing(a, atk) and expected_damage(atk, len(self.energies(a))) > 0
 
+    def drop_shot_target(self, a, atk, ask=False):
+        """Pick a target by damage and prizes, including targets on the Bench."""
+        t, side = self.t, 1 - a.owner
+        targets = t.zone(side, "active") + t.zone(side, "bench")
+
+        def value(x):
+            base = self.damage(a, x, atk, len(self.energies(a)), lambda: False)
+            damage = self.adjusted(base, a, x, atk)
+            left = self.hp(x) - x.marks
+            return min(damage, left) + (100 * prize_value(self.raw(x)) if damage >= left else 0)
+
+        best = max(targets, key=value)
+        if ask:
+            return trainers.pick_in_play(self, a.owner, targets, "Choose a Pokémon to damage", "Hit", best)
+        return best
+
     def attack_worth(self, a, d, atk):
         """What `a` using `atk` on `d` is worth to the AI, in about points of damage: its damage, a Knock Out (even
         with every coin tails) by the Prize cards it takes, and what its effects do for or cost it."""
         t, text, p = self.t, atk.get("effect") or "", a.owner
         n = len(self.energies(a))
+        if DROP_SHOT.fullmatch(text):
+            d = self.drop_shot_target(a, atk)
         low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d, atk)
         avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d, atk)
         left = self.hp(d) - d.marks     # damage past what it has left is worth nothing
@@ -1539,6 +1592,12 @@ class Match:
             worth += 10 * (0.5 if m.group(1) else 1)
         if (m := DISCARD_THEIRS.search(text)) and self.their_energy_cards(d, m):
             worth += 15 * (0.5 if m.group(1) else 1)
+        if m := CURSED_WORDS.search(text):
+            worth += 10 * min(hand, int(m.group(1)))
+        if BECKON.search(text) and self.discarded_supporters(p):
+            worth += 20
+        if BASIC_GUARD.search(text) and self.is_basic(d):
+            worth += min(50, self.ready_damage(d))
         if (m := THEY_DISCARD.search(text)) and hand:
             worth += 10 * min(hand, trainers.count(m.group(2)))
         if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
@@ -1571,7 +1630,9 @@ class Match:
             if cards and (k := m.group("draw")):
                 v = trainers.draw_worth(self, p, 1 if k == "a" else int(k), len(t.zone(p, "hand")) - n_cost)
                 worth += -40 if v is None else 8 * v
-        if m := DISCARD.search(text):
+        if DROP_SHOT.fullmatch(text):
+            worth -= 15 * n
+        elif m := DISCARD.search(text):
             worth -= 15 * (len(self.energies(a)) if m.group(1) == "all" else trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1)))
         return worth
 
@@ -1605,6 +1666,8 @@ class Match:
                         d = target
                 else:                                   # no Bench: no new Active Pokémon to do the damage to, or Confuse
                     atk = {**atk, "effect": ""}
+            if DROP_SHOT.fullmatch(atk.get("effect") or ""):
+                d = self.drop_shot_target(a, atk, ask=True)
             t.hit(a, d)
             if REVEAL_HAND.search(atk.get("effect") or ""):
                 hand = t.zone(o, "hand")
@@ -1615,7 +1678,7 @@ class Match:
             self.revealed = None                        # the picks count for this attack only
             why = f" ({', '.join(self.why)})" if dmg is not None and self.why else ""
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
-            if atk.get("damage"):
+            if atk.get("damage") or DROP_SHOT.fullmatch(atk.get("effect") or ""):
                 spot["n"] = dmg                         # after Weakness and Resistance, in a circle on its spotlight
                 if self.calc:
                     spot["calc"] = self.calc            # shown as the sum first ("50×2"), then dmg
@@ -1625,6 +1688,10 @@ class Match:
                     t.mark(d, d.marks + dmg)
                     t.score(dmg)
             damage_ko = bool(dmg and d.marks >= self.hp(d))
+            if dmg and d.zone == "active" and self.has_type(d, "R") and not trainers.tool_immune(self, a):
+                if any(kind == "scarf" for kind, _ in trainers.tool_effects(self, d)):
+                    with t.step(f"Burning Scarf burns {self.name(a)}.", d.owner):
+                        self.inflict(a, ["Burned"])
             if heads is False:                          # tails: nor its effects or costs
                 return False
             self.after_effects(a, atk, coin[0] if coin else None)
@@ -1715,6 +1782,17 @@ class Match:
             with t.step(f"{'Heads: d' if m.group('flip') else 'D'}uring {t.names[d.owner]}'s next turn, attacks do no damage{' or anything else' if m.group('fx') else ''} to "
                         f"{self.name(a)}.", a.owner):
                 pass
+        if BASIC_GUARD.search(text):
+            a.state["basic_guard"] = t.turn + 1
+            with t.step(f"Basic Pokémon do no attack damage to {self.name(a)} next turn.", a.owner):
+                self.guard_tag(a, BASIC_SHIELD)
+        if m := CURSED_WORDS.search(text):
+            self.shuffle_opponent_hand(d.owner, int(m.group(1)))
+        if BECKON.search(text):
+            cards = self.discarded_supporters(a.owner)
+            for card in trainers.choose_cards(self, a.owner, cards, 1, "Choose a Supporter to return to your hand", exact=True):
+                with t.step(f"{t.names[a.owner]} returns {self.name(card)} from the discard pile to their hand.", a.owner):
+                    t.move(card, "hand")
         if JAMMER.search(text):
             self.hand_evolution_block[d.owner] = t.turn + 1
             with t.step(f"{t.names[d.owner]} can't evolve Pokémon from their hand next turn.", a.owner):
@@ -1790,6 +1868,24 @@ class Match:
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \
                 and (switched or not switch_out_needs_self_switch(text, s)):
             self.switch_out_defender(a, d, atk, m)
+
+    def discarded_supporters(self, p):
+        return [x for x in self.t.zone(p, "discard") if self.raw(x).get("trainerType") == "Supporter"]
+
+    def shuffle_opponent_hand(self, p, count):
+        """The opponent chooses privately, returning their whole hand when there aren't enough cards."""
+        t = self.t
+        hand = t.zone(p, "hand")
+        if not hand:
+            return
+        cards = list(hand)
+        if len(hand) > count:
+            cards = trainers.choose_cards(self, p, hand, count, "Choose cards to shuffle into your deck",
+                                          ai=sorted(hand, key=lambda x: trainers.need(self, p, x))[:count], exact=True)
+        with t.step(f"{t.names[p]} shuffles {self.plural(len(cards), 'card')} from their hand into their deck.", p):
+            for x in cards:
+                t.move(x, "deck")
+            t.shuffle(p)
 
     def opponent_discards_from_hand(self, o, m):
         """THEY_DISCARD: `o` discards the cards of their pick from their hand (the AI: the ones it needs least)."""
@@ -1993,6 +2089,8 @@ class Match:
             g = x.state.get("guard")
             if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
                 t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
+            if BASIC_SHIELD in x.tags and x.state["basic_guard"] <= t.turn:
+                self.cure(x, BASIC_SHIELD)
             if CHARMED in x.tags and x.state["charm"][0] <= t.turn:
                 self.cure(x, CHARMED)
             g = x.state.get("pinned")

@@ -1375,6 +1375,10 @@ TOOLS = [  # (pattern, kind, ...): HP, damage or protection a Tool gives the Pok
                 r"(?P<immune>, recovers from all Special Conditions, and can't be affected by any Special Conditions)?\."), "hp"),
     (re.compile(r"The Pokémon this card is attached to can't be affected by any Special Conditions\."
                 r"(?: \(Remove any Special Conditions affecting that Pokémon\.\))?"), "immune"),     # Sparkling Robe
+    (re.compile(r"Attacks used by the Poisoned Pokémon this card is attached to do (\d+) more damage to your opponent['’]s "
+                r"Active Pokémon \(before applying Weakness and Resistance\)\."), "poison damage"),
+    (re.compile(r"If the (?:Fire|\{R\}) Pokémon this card is attached to is in the Active Spot and is damaged by an opponent['’]s "
+                r"attack \(even if it is Knocked Out\), the Attacking Pokémon is now Burned\."), "scarf"),
     (re.compile(r"Attacks used by the Pokémon this card is attached to do (\d+) more damage to your opponent's Active Pokémon ex "
                 r"\(before applying Weakness and Resistance\)\."), "ex damage"),
 ]
@@ -1472,7 +1476,11 @@ def stadium_plan(raw):
 
 def ai_plays_stadium(raw):
     """Whether the AI plays Stadium `raw`: including one that can prevent deck-out."""
-    return stadium_kind(raw) in ("use", "bench-toll", "topdeck", "ange")
+    kind = stadium_kind(raw)
+    if kind == "retreat":
+        match = RETREAT_STADIUM.fullmatch(raw["effect"].strip())
+        return not match or match["how"] == "less"
+    return kind in ("use", "bench-toll", "topdeck", "ange")
 
 
 def stadium_kind(raw):
@@ -1706,6 +1714,8 @@ def tool_damage(mt, attacker, defender):
     ex = re.search(r"\bex$", mt.name(defender))
     turn = [b for b in getattr(mt, "boosts", {}).get(attacker.owner, []) if b[0] == mt.t.turn]
     return (sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker) if kind == "ex damage" and ex)
+            + sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker)
+                  if kind == "poison damage" and "Poisoned" in attacker.tags and defender.zone == "active")
             + sum(int(m.group(2)) for _, m in turn if boost_holds(mt, m, attacker, defender)))
 
 
