@@ -78,6 +78,8 @@ SOLIDARITY = re.compile(r"If you have (.+?, and [^,]+) in play, ignore all Color
 DISCARD_COST = re.compile(r'If your opponent has any cards in their discard pile that have "([^"]+)" in the name, '
                           r'this Pokémon can use the (.+?) attack for (\{C\}(?:\{C\})*)\.')
 DISCARD_STADIUM = re.compile(r"(?:^|(?<=\. ))(?:(You may )discard|Discard) a Stadium in play\.(?: If you do, this attack does (\d+) more damage\.)?")
+SHUFFLE_ACTIVE = re.compile(
+    r"If you discarded any Energy in this way, your opponent shuffles their Active Pokémon and all attached cards into their deck\.")
 RETURN_SELF = re.compile(r"(?:(You may )put|Put) this Pokémon and all attached cards into your hand\.")
 PEEK_SHUFFLE = re.compile(r"Look at the top card of your opponent['’]s deck\. You may have your opponent shuffle their deck\.")
 ATTACK_CHECK = re.compile(r"During your opponent['’]s next turn, if the Defending Pokémon tries to (?:use an attack|attack), "
@@ -320,6 +322,7 @@ _TYPES = "|".join(SYMBOL_TYPE.values())
 _T2 = r"(?:\{(?P<a>\w)\}|(?P<at>[A-Z][a-z]+)) or (?:\{(?P<b>\w)\}|(?P<bt>[A-Z][a-z]+))"
 _AFTER = r"(?: \(after applying Weakness and Resistance\))?"
 LESS_DAMAGE = [(re.compile(pat), scope, when) for pat, scope, when in [
+    (rf"If this Pokémon has (?P<energy>any Energy) attached(?: to it)?, it takes (?P<n>\d+) less damage from attacks{_AFTER}\.", "self", "after"),
     (rf"(?:(?P<full>If this Pokémon has full HP, it)|This Pokémon) takes (?:(?P<n>\d+) less|[−-](?P<m>\d+)) damage from "
      rf"(?:your opponent's )?attacks(?: from (?:your opponent's )?(?:{_T2} )?Pokémon)?{_AFTER}\.", "self", "after"),
     (rf"Any damage done to this Pokémon by attacks(?: from your opponent's {_T2} Pokémon)? is reduced by (?P<n>\d+){_AFTER}\.", "self", "after"),
@@ -469,7 +472,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [RETURN_SELF, DISCARD_STADIUM, PEEK_SHUFFLE, ATTACK_CHECK, DAMAGED_BENCH, NO_REPEAT, DAMAGE_GUARD, SELF_MILL, COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
+    + [SHUFFLE_ACTIVE, RETURN_SELF, DISCARD_STADIUM, PEEK_SHUFFLE, ATTACK_CHECK, DAMAGED_BENCH, NO_REPEAT, DAMAGE_GUARD, SELF_MILL, COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
        OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
        TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, VICTORY, BENCH_PAIR, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
@@ -939,6 +942,8 @@ class Match:
                     continue
                 g = m.groupdict()
                 if g.get("full") and defender.marks or g.get("active") and x.zone != "active":
+                    continue
+                if g.get("energy") and not self.energies(defender):
                     continue
                 if "a" in g and (g["a"] or g["at"]):
                     syms = {g["a"] or TYPE_SYMBOL.get(g["at"], "?"), g["b"] or TYPE_SYMBOL.get(g["bt"], "?")}
@@ -1642,6 +1647,20 @@ class Match:
         it has none)."""
         return not m.group("evolved_from") or self.evolved_this_turn(attacker, m.group("evolved_from"))
 
+    def evolve_from_hand(self, p, pk, evo, counters=0):
+        t = self.t
+        with t.step(f"{t.names[p]} evolves {self.name(pk)} into {self.name(evo)}.", p):
+            t.stack(evo, pk)
+            t.played(evo)
+            evo.state["in"] = t.turn
+            t.reveal(evo)
+        if counters:
+            with t.step(f"{self.name(evo)} takes {self.plural(counters, 'damage counter')}.", p):
+                t.mark(evo, evo.marks + 10 * counters)
+        if evo.marks >= self.hp(evo):
+            return self.knock_out(1 - p, evo)
+        return self.on_play(p, evo, "evolve")
+
     def evolve(self, p):
         if self.hand_evolution_block.get(p) == self.t.turn:
             return
@@ -1655,12 +1674,7 @@ class Match:
                 evo = next((x for x in t.zone(p, "hand") if self.is_pokemon(x)
                             and self.raw(x).get("evolveFrom") == self.name(pk)), None)
                 if evo:
-                    with t.step(f"{t.names[p]} evolves {self.name(pk)} into {self.name(evo)}.", p):
-                        t.stack(evo, pk)
-                        t.played(evo)
-                        evo.state["in"] = t.turn
-                        t.reveal(evo)
-                    if self.on_play(p, evo, "evolve"):
+                    if self.evolve_from_hand(p, pk, evo):
                         return True
                     changed = True
                     break
@@ -1951,6 +1965,8 @@ class Match:
             if cards and (k := m.group("draw")):
                 v = trainers.draw_worth(self, p, 1 if k == "a" else int(k), len(t.zone(p, "hand")) - n_cost)
                 worth += -40 if v is None else 8 * v
+        if SHUFFLE_ACTIVE.search(text) and self.energies(a) and not self.shielded(d, a):
+            worth += 10000 if not t.zone(d.owner, "bench") else 50 + 20 * len(d.attached)
         if m := DISCARD.search(text):
             worth -= 15 * (len(self.energies(a)) if m.group(1) == "all" else trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1)))
         return worth
@@ -2055,7 +2071,16 @@ class Match:
             if heads is False:                          # tails: nor its effects or costs
                 return False
             self.hit_additional_targets(a, atk, additional)
+            energy_before = len(self.energies(a))
             self.after_effects(a, atk, coin[0] if coin else None)
+            if (SHUFFLE_ACTIVE.search(atk.get("effect") or "") and len(self.energies(a)) < energy_before
+                    and not self.shielded(d, a)):
+                with t.step(f"{t.names[o]} shuffles {self.name(d)} and all attached cards into their deck.", o):
+                    for piece in [d] + d.under + d.attached:
+                        piece.state.clear()
+                    t.move(d, "deck", spill=True)
+                    t.shuffle(o)
+                return self.promote(o)
             for x in additional:
                 if x.marks >= self.hp(x) and self.knock_out(p, x, attack_damage=True):
                     return True
@@ -2961,11 +2986,7 @@ class Match:
                 if self.bench_basics(p, [x]):
                     return True
             elif kind == "evolve":
-                with t.step(f"{t.names[p]} evolves {self.name(pk)} into {self.name(x)}.", p):
-                    t.stack(x, pk)
-                    t.played(x)
-                    x.state["in"] = t.turn
-                if self.on_play(p, x, "evolve"):
+                if self.evolve_from_hand(p, pk, x):
                     return True
             elif kind == "tool":
                 self.attach_tool(p, x, pk)

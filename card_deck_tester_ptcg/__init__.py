@@ -96,7 +96,13 @@ class PokemonTCG(Game):
     run_battle = staticmethod(battle.run)
 
     async def battle_data(self, cards):
-        return {c.id: battle.SOLO_RAWS.get(c.id) or await self.tcgdex.card(c.id) for c in cards}
+        raws = {c.id: battle.SOLO_RAWS.get(c.id) or await self.tcgdex.card(c.id) for c in cards}
+        if any(raw and raw.get("name") == "Rare Candy" for raw in raws.values()):
+            for key, raw in raws.items():
+                if raw and raw.get("stage") == "Stage2" and raw.get("evolveFrom"):
+                    prior = await self.tcgdex.evolves_from(raw["evolveFrom"])
+                    raws[key] = {**raw, "priorStage": prior}
+        return raws
 
     async def play_battle(self, table):
         battle.run(table, await self.battle_data({x.card.id: x.card for x in table.pieces.values()}.values()))

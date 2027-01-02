@@ -546,16 +546,21 @@ def hand_worth(mt, p, m, card):
     found = [x for x in mt.t.zone(p, "deck") if test(x)]
     if not found:
         return 0.0 if p in mt.t.humans else None   # a person may search a deck that holds none: they learn it then
-    return sum(need(mt, p, x) for x in pick(mt, p, found, search_count(m))) / 3
+    value = sum(need(mt, p, x) for x in pick(mt, p, found, search_count(m))) / 3
+    return value / 2 if card is not None and m[0].startswith("Flip a coin.") else value
 
 
 def do_hand(mt, p, m, card):
     t = mt.t
+    if card is not None and m[0].startswith("Flip a coin.") and not t.flip(mt.name(card)):
+        return
     test = kind_test(mt, m.group(3))
     got = choose_cards(mt, p, [x for x in t.zone(p, "deck") if test(x)], search_count(m),
                        "Choose a card from your deck to put into your hand", among=t.zone(p, "deck"), kind=m.group(3))
     with t.step(f"{t.names[p]} searches their deck for {', '.join(mt.name(x) for x in got) or 'nothing'}.", p):
         for x in got:
+            if card is not None and m["reveal"]:
+                t.reveal(x)
             t.move(x, "hand")
         t.shuffle(p)
 
@@ -607,6 +612,80 @@ def evolve_search_terms(m):
     return m.group(1) is not None, m.group("rule") is not None
 
 
+def hand_evolutions(mt, p, card, candy):
+    t = mt.t
+    if t.turn <= 2 or mt.hand_evolution_block.get(p) == t.turn:
+        return []
+    if not candy:
+        return [(x, card) for x in t.zone(p, "hand") if mt.is_pokemon(x) and mt.raw(x).get("evolveFrom") == mt.name(card)]
+    basics = [pk for pk in t.zone(p, "active") + t.zone(p, "bench")
+              if mt.is_basic(pk) and pk.state.get("in", 0) < t.turn]
+    pairs = []
+    for x in t.zone(p, "hand"):
+        raw = mt.raw(x)
+        if raw.get("stage") != "Stage2":
+            continue
+        basic = raw.get("priorStage") or next((r.get("evolveFrom") for r in mt.raws.values() if r and r.get("evolveFrom")
+                                               and r.get("name") == raw.get("evolveFrom")), None)
+        pairs.extend((x, pk) for pk in basics if mt.name(pk) == basic)
+    return pairs
+
+
+def hand_evolution_worth(mt, p, m, card):
+    candy = "counters" not in m.groupdict()
+    if not hand_evolutions(mt, p, card, candy):
+        return None
+    if not candy and card.state.get("in", 0) < mt.t.turn:
+        return 0
+    return 4
+
+
+def do_hand_evolution(mt, p, m, card):
+    counters = m.groupdict().get("counters")
+    pairs = hand_evolutions(mt, p, card, counters is None)
+    if not pairs:
+        return
+    best, target = max(pairs, key=lambda pair: (pair[1].zone == "active", mt.hp(pair[0])))
+    targets = list({pk.uid: pk for _, pk in pairs}.values())
+    pk = pick_in_play(mt, p, targets, "Choose a Pokémon to evolve", "Evolve", target)
+    cards = [x for x, onto in pairs if onto is pk]
+    evo = choose_cards(mt, p, cards, 1, f"Choose an evolution for {mt.name(pk)}", ai=[best], exact=True)[0]
+    mt.evolve_from_hand(p, pk, evo, int(counters or 0))
+
+
+def named_evolutions(mt, p, m, card):
+    names = m["names"].split(" or ")
+    return [x for x in mt.t.zone(p, "deck") if mt.is_pokemon(x) and mt.name(x) in names]
+
+
+def named_evolution_worth(mt, p, m, card):
+    if mt.name(card) != m["base"] or mt.hp(card) - card.marks > int(m["hp"]):
+        return None
+    if named_evolutions(mt, p, m, card):
+        return 4
+    return 0 if p in mt.t.humans else None
+
+
+def do_named_evolution(mt, p, m, card):
+    t = mt.t
+    cards = sorted(named_evolutions(mt, p, m, card), key=mt.hp, reverse=True)
+    got = choose_cards(mt, p, cards, 1, f"Choose an evolution for {mt.name(card)}", ai=cards[:1],
+                       among=t.zone(p, "deck"), kind=m["names"])
+    if got:
+        stack_from_deck(mt, p, got[0], card)
+    with t.step(f"{t.names[p]} shuffles their deck.", p):
+        t.shuffle(p)
+
+
+def stack_from_deck(mt, p, x, pk):
+    t = mt.t
+    with t.step(f"{t.names[p]} searches their deck and evolves {mt.name(pk)} into {mt.name(x)}.", p):
+        t.stack(x, pk)
+        t.played(x)
+        x.state["in"] = t.turn
+        t.reveal(x)
+
+
 def evolve_pairs(mt, p, no_abilities=False, rule=False, only=None):
     """(card in the deck, the Pokémon in play it evolves) pairs a search may make; `only`: that Pokémon alone."""
     t = mt.t
@@ -641,11 +720,7 @@ def evolve_from_deck(mt, p, no_abilities=False, rule=False, only=None):
         x = got[0]
         onto = list({pk.uid: pk for y, pk in pairs if mt.name(y) == mt.name(x)}.values())
         pk = pick_in_play(mt, p, onto, f"Choose the Pokémon to evolve into {mt.name(x)}", "Evolve", best[1] if best and best[1] in onto else onto[0])
-        with t.step(f"{t.names[p]} searches their deck and evolves {mt.name(pk)} into {mt.name(x)}.", p):
-            t.stack(x, pk)
-            t.played(x)
-            x.state["in"] = t.turn
-            t.reveal(x)
+        stack_from_deck(mt, p, x, pk)
     with t.step(f"{t.names[p]} shuffles their deck.", p):
         t.shuffle(p)
 
@@ -1395,6 +1470,8 @@ CONDS = [(pat, test, why, (lambda: lambda mt, p, m, card: None)()) for pat, test
 
 
 SEARCH = r"Search your deck for (up to (\d+)|a|an) (.+?)"
+HAND_SEARCH = (r"(?:Search|Flip a coin\. If heads, search) your deck for (up to (\d+)|a|an) (.+?)"
+               r"(?P<reveal>, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.")
 # "During this turn, attacks used by your Pokémon do 40 more damage to your opponent's Active Pokémon ex (before applying
 # Weakness and Resistance)." (Black Belt's Training sv09-143; Premium Power Pro's "your {F} Pokémon", Gladion's Final Battle's
 # "your Pokémon that don't have a Rule Box"): group 1 whose attacks, 2 how much, 3 " ex" (only to their ex)
@@ -1499,7 +1576,16 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      lambda mt, p, m, card: 1 if mt.t.zone(1 - p, "hand") else None, invite_basics, False),
     (SEARCH + r" and put (?:it|them) onto your Bench\. Then, shuffle your deck\.", bench_worth, do_bench, False),
     (TWO_SEARCH, two_search_worth, do_two_search, False),     # before SEARCH, which would read "X and a Y" as one kind
-    (SEARCH + r"(?:, reveal (?:it|them),)? and put (?:it|them) into your hand\. Then, shuffle your deck\.", hand_worth, do_hand, False),
+    (r"Choose 1 of your Basic Pokémon in play\. If you have a Stage 2 card in your hand that evolves from that Pokémon, "
+     r"put that card onto the Basic Pokémon to evolve it, skipping the Stage 1\. You can['’]t use this card during your first turn "
+     r"or on a Basic Pokémon that was put into play this turn\.", hand_evolution_worth, do_hand_evolution, False),
+    (r"Choose a card in your hand that evolves from this Pokémon and put it onto this Pokémon to evolve it\. "
+     r"If you do, place (?P<counters>\d+) damage counters on the Pokémon you evolved in this way\. "
+     r"You can['’]t use this Ability during your first turn\.", hand_evolution_worth, do_hand_evolution, False),
+    (r"This Pokémon['’]s remaining HP is (?P<hp>\d+) or less\. Search your deck for an? (?P<names>[^.,]+?) "
+     r"and put it onto this (?P<base>[^.,]+?) to evolve it\. Then, shuffle your deck\.",
+     named_evolution_worth, do_named_evolution, False),
+    (HAND_SEARCH, hand_worth, do_hand, False),
     (SEARCH + r" and attach (?:it|them) to this Pokémon\. Then, shuffle your deck\.", attach_self_worth, do_attach_self, False),     # Abilities
     (rf"Attach (a|up to \d+) (Basic )?\{{([{SYMBOLS}])\}} Energy cards? from your hand to this Pokémon\.", hand_attach_worth, do_hand_attach,
      False),                                   # Abilities: Battle-Hardened (as it's benched), Fiery Flapping
