@@ -6,7 +6,7 @@ benching Basic Pokémon, evolving, one Energy attachment a turn, retreating, att
 Resistance, Knock Outs, Prize cards, and the three ways to win. Attack effects played: coin-flip damage,
 "can't attack during your next turn", and discarding Energy from the attacker.
 Trainers (see trainers.py): Items and one Supporter a turn whose whole text is understood, and Tools that add HP or
-damage, and the Stadiums a person plays (Academy at Night: put a card back on the deck; the AI plays a Stadium it gains from using now, trainers.stadium_plan).
+damage, and Stadiums including Academy at Night, which the AI uses to avoid losing on its next draw.
 Not played yet: other Trainers, Abilities, other attack effects, Special Conditions.
 
 The AI is greedy: it attacks for a Knock Out if it can, otherwise for the most damage; it puts Energy where it
@@ -610,10 +610,31 @@ class Match:
         if here and trainers.stadium_plan(self.raw(here)) and self.stadium_use.get(p) != t.turn and self.stadium_worth(p, here) > 0:
             self.use_stadium(p)
 
-    def do_topdeck(self, p):
-        """A Stadium's 'put a card from your hand on top of your deck': the person picks the card (or none)."""
+    def prevent_deck_out(self, p):
+        """Before attacking, save a hand card for the next draw if the deck is empty."""
         t = self.t
-        got = trainers.choose_cards(self, p, t.zone(p, "hand"), 1, "Choose a card to put on top of your deck", ai=[])
+        if t.zone(p, "deck") or self.topdeck_turn.get(p) == t.turn:
+            return
+        hand = t.zone(p, "hand")
+        if not hand:
+            return
+        here = self.stadium()
+        if not here or trainers.stadium_kind(self.raw(here)) != "topdeck":
+            if len(hand) < 2 or self.stadium_turn.get(p) == t.turn:
+                return
+            stadium = next((x for x in hand if self.raw(x).get("trainerType") == "Stadium"
+                            and trainers.stadium_kind(self.raw(x)) == "topdeck"), None)
+            if not stadium or (here and self.name(here) == self.name(stadium)):
+                return
+            self.play_stadium(p, stadium)
+        self.do_topdeck(p)
+
+    def do_topdeck(self, p):
+        """A Stadium's 'put a card from your hand on top of your deck': the AI puts back its least needed card."""
+        t = self.t
+        hand = t.zone(p, "hand")
+        ai = [min(hand, key=lambda x: trainers.need(self, p, x))] if hand and p not in t.humans else []
+        got = trainers.choose_cards(self, p, hand, 1, "Choose a card to put on top of your deck", ai=ai)
         if got:
             self.topdeck_turn[p] = t.turn
             with t.step(f"{t.names[p]} puts a card from their hand on top of their deck ({self.name(self.stadium())}).", p):
@@ -1102,6 +1123,7 @@ class Match:
             self.attach_tools(p)
             self.retreat(p)
             self.play_trainers(p, late=True)
+            self.prevent_deck_out(p)
             if t.turn > 1 and self.attack(p) or self.checkup(p):
                 return
             if solo and len(t.own_turns(0)) >= t.solo_turns:

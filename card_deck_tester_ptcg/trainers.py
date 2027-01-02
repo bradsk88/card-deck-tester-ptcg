@@ -1466,8 +1466,8 @@ def stadium_plan(raw):
 
 
 def ai_plays_stadium(raw):
-    """Whether the AI plays Stadium `raw`: one with a plan to use, or a bench toll (Match.stadium_worth values both)."""
-    return bool(stadium_plan(raw)) or stadium_kind(raw) == "bench-toll"
+    """Whether the AI plays Stadium `raw`: including one that can prevent deck-out."""
+    return stadium_kind(raw) in ("use", "bench-toll", "topdeck")
 
 
 def stadium_kind(raw):
