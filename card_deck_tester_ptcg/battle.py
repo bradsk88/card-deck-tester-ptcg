@@ -72,6 +72,13 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
 HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+OPPONENT_TYPE = re.compile(r"If your opponent has any \{([GRWLPFDMY])\} Pokémon in play, this attack does (\d+) more damage\.")
+COLORFUL_CATCH = re.compile(r"Search your deck for up to (\d+) Basic Energy cards of different types, reveal them, and put them "
+                            r"into your hand\. Then, shuffle your deck\.")
+RECOVER_DUSKULL = re.compile(r"Put up to (\d+) Duskull from your discard pile onto your Bench\.")
+NEXT_ATTACK_BOOST = re.compile(r"During your next turn, attacks used by this Pokémon do (\d+) more damage to your opponent['’]s "
+                               r"Active Pokémon \(before applying Weakness and Resistance\)\.")
+BOOSTED = "Attack damage bonus"
 DROP_SHOT = re.compile(r"Discard all Energy from this Pokémon, and this attack does (\d+) damage to 1 of your opponent['’]s Pokémon\. "
                        r"\(Don['’]t apply Weakness and Resistance for Benched Pokémon\.\)")
 CURSED_WORDS = re.compile(r"Your opponent chooses (\d+) cards from their hand and shuffles those cards into their deck\.")
@@ -406,7 +413,8 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [DROP_SHOT, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+    + [OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
+       DROP_SHOT, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -1022,6 +1030,9 @@ class Match:
             base += int(m.group(1))
         if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("evolved_from")):
             base += int(m.group("more"))
+        if m := OPPONENT_TYPE.search(text):
+            if any(self.has_type(x, m[1]) for x in self.t.zone(d.owner, "active") + self.t.zone(d.owner, "bench")):
+                base += int(m[2])
         if (m := IF_ACTIVE_IS.search(text)) and self.active_is(d, m.group(1)):
             base += int(m.group(2))
         if m := IF_ENERGY_IN_PLAY.search(text):
@@ -1047,6 +1058,9 @@ class Match:
             base += int(m.group(2))
         if d.zone == "bench" and DROP_SHOT.fullmatch(text):
             return base
+        boost = a.state.get("attack_boost")
+        if base and d.zone == "active" and BOOSTED in a.tags and boost and boost[0] == self.t.turn:
+            base += boost[1]
         return base + trainers.tool_damage(self, a, d) if base else base
 
     def discard_count(self, p, m):
@@ -1322,7 +1336,7 @@ class Match:
         cheapest = min((len(a.get("cost") or []) for a in self.attacks(piece)), default=9)
         return (cheapest, -self.hp(piece))
 
-    def bench_basics(self, p, basics):
+    def bench_basics(self, p, basics, from_hand=True):
         """-> True if the game ended as they came down: the Stadium in play's bench toll (apply_bench_toll) or an Ability
         played as one comes down (ENTRY_COUNTERS) Knocked Out a Pokémon."""
         t = self.t
@@ -1339,8 +1353,10 @@ class Match:
                     t.reveal(x)
         if not t.turn:
             return False
-        if self.apply_bench_toll(basics, from_hand=True):
+        if self.apply_bench_toll(basics, from_hand):
             return True
+        if not from_hand:
+            return False
         for x in basics:
             if x.zone == "bench" and (self.entry_counters(p, x) or self.on_play(p, x, "bench")):
                 return True
@@ -1576,6 +1592,13 @@ class Match:
             worth += 12 * len(self.discard_attach_plan(a, m))
         if m := DECK_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m, zone="deck"))
+        if m := COLORFUL_CATCH.search(text):
+            worth += sum(trainers.need(self, p, x) for x in self.distinct_energy(p, int(m[1]))) * 3
+        if m := RECOVER_DUSKULL.search(text):
+            cards, count = self.recoverable_duskull(p, int(m[1]))
+            worth += 30 * min(count, len(cards))
+        if m := NEXT_ATTACK_BOOST.search(text):
+            worth += int(m[1]) / 2
         if m := HAND_SEARCH.search(text):
             worth += 10 * (trainers.hand_worth(self, p, self._search(m), None) or 0)
         if (m := ATTACH_SEARCH.search(text)) and (test := trainers.kind_test(self, m.group(2))):
@@ -1827,6 +1850,17 @@ class Match:
         if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
             n, kind = m.group(1) or m.group(2), m.group(3)
             trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
+        if m := COLORFUL_CATCH.search(text):
+            self.colorful_catch(a.owner, int(m[1]))
+        if m := RECOVER_DUSKULL.search(text):
+            cards, count = self.recoverable_duskull(a.owner, int(m[1]))
+            got = trainers.choose_cards(self, a.owner, cards, count, "Choose a Duskull to put on your Bench")
+            if self.bench_basics(a.owner, got, from_hand=False):
+                return True
+        if m := NEXT_ATTACK_BOOST.search(text):
+            a.state["attack_boost"] = (t.turn + 2, int(m[1]))
+            with t.step(f"{self.name(a)}'s attacks do {m[1]} more damage to the opposing Active Pokémon next turn.", a.owner):
+                t.tag(a, [tag for tag in a.tags if tag != BOOSTED] + [BOOSTED])
         if m := HAND_SEARCH.search(text):
             trainers.do_hand(self, a.owner, self._search(m), None)
         if m := ATTACH_SEARCH.search(text):
@@ -1868,6 +1902,42 @@ class Match:
         if (m := SWITCH_OUT.search(text)) and d.zone == "active" and not self.shielded(d, a) and (not m.group(1) or won(m)) and t.zone(d.owner, "bench") \
                 and (switched or not switch_out_needs_self_switch(text, s)):
             self.switch_out_defender(a, d, atk, m)
+
+    def recoverable_duskull(self, p, limit):
+        cards = [x for x in self.t.zone(p, "discard") if self.name(x) == "Duskull" and self.is_basic(x)]
+        return cards, min(limit, max(0, BENCH_SIZE - len(self.t.zone(p, "bench"))))
+
+    def distinct_energy(self, p, limit):
+        """The AI's preferred Basic Energy of each type, in order of need."""
+        by_type = {}
+        for x in self.t.zone(p, "deck"):
+            raw = self.raw(x)
+            if is_basic_energy(raw) and (types := energy_provides(raw)):
+                by_type.setdefault(frozenset(types), x)
+        return trainers.pick(self, p, by_type.values(), limit)
+
+    def colorful_catch(self, p, limit):
+        t = self.t
+        deck = t.zone(p, "deck")
+        if p in t.humans:
+            pool = [x for x in deck if is_basic_energy(self.raw(x)) and energy_provides(self.raw(x))]
+            got = []
+            while len(got) < limit:
+                choice = trainers.choose_cards(self, p, pool, 1, "Choose a Basic Energy of a different type",
+                                               among=deck if not got else None, kind="Basic Energy")
+                if not choice:
+                    break
+                got.extend(choice)
+                chosen = energy_provides(self.raw(choice[0]))
+                pool = [x for x in pool if chosen.isdisjoint(energy_provides(self.raw(x)))]
+        else:
+            got = self.distinct_energy(p, limit)
+        names = ", ".join(self.name(x) for x in got) or "nothing"
+        with t.step(f"{t.names[p]} takes {names} into their hand and shuffles their deck.", p):
+            for x in got:
+                t.reveal(x)
+                t.move(x, "hand")
+            t.shuffle(p)
 
     def discarded_supporters(self, p):
         return [x for x in self.t.zone(p, "discard") if self.raw(x).get("trainerType") == "Supporter"]
@@ -2089,6 +2159,8 @@ class Match:
             g = x.state.get("guard")
             if g and g[0] <= t.turn and any(self.is_guard_tag(x, c) for c in x.tags):
                 t.tag(x, [c for c in x.tags if not self.is_guard_tag(x, c)])
+            if BOOSTED in x.tags and x.state["attack_boost"][0] <= t.turn:
+                self.cure(x, BOOSTED)
             if BASIC_SHIELD in x.tags and x.state["basic_guard"] <= t.turn:
                 self.cure(x, BASIC_SHIELD)
             if CHARMED in x.tags and x.state["charm"][0] <= t.turn:
