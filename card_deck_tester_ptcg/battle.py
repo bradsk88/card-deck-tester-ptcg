@@ -90,8 +90,19 @@ RECOVER_DUSKULL = re.compile(r"Put up to (\d+) Duskull from your discard pile on
 NEXT_ATTACK_BOOST = re.compile(r"During your next turn, attacks used by this Pokémon do (\d+) more damage to your opponent['’]s "
                                r"Active Pokémon \(before applying Weakness and Resistance\)\.")
 BOOSTED = "Attack damage bonus"
-DROP_SHOT = re.compile(r"Discard all Energy from this Pokémon, and this attack does (\d+) damage to 1 of your opponent['’]s Pokémon\. "
-                       r"\(Don['’]t apply Weakness and Resistance for Benched Pokémon\.\)")
+IGNORE_TYPES = re.compile(r"This attack['’]s damage isn['’]t affected by (?P<weak>Weakness or )?Resistance"
+                          r"(?P<pierce>, or by any effects on (?:your opponent['’]s Active Pokémon|that Pokémon|those Pokémon))?\.")
+TARGET_DAMAGE = re.compile(
+    r"^(?:Discard (?P<cost>(?:all|an?|\d+) (?:\{[GRWLPFDMY]\} )?Energy) from this Pokémon(?:\. |, and ))?"
+    r"[Tt]his attack does (?P<damage>\d+) damage to (?P<count>\d+) of your opponent['’]s Pokémon\. "
+    r"(?:(?:<em>)?\(Don['’]t apply Weakness and Resistance for Benched Pokémon\.\)(?:</em>)?|" + IGNORE_TYPES.pattern + r")$")
+ACTIVE_ENERGY = re.compile(r"(?:^|(?<=\. ))This attack does (\d+) (?:(more|less) )?damage for each Energy attached to "
+                           r"your opponent['’]s Active Pokémon\.")
+MILL = re.compile(r"(?:^|(?<=\. ))(?:Discard|Flip (?:(?P<until>a coin until you get tails)\. For each heads|"
+                  r"(?P<flips>\d+) coins\. For each heads|(?P<once>a coin)\. If heads), discard) the top "
+                  r"(?:(?P<count>\d+) )?cards? of your opponent['’]s deck\.")
+MOVE_ENERGY = re.compile(r"(?:^|(?<=\. ))Move (an?|all|\d+) (?:(Basic|Special|\{[GRWLPFDMY]\}) )?Energy from this Pokémon "
+                         r"to (?:1 of your Benched Pokémon|(?P<split>your Benched Pokémon in any way you like))\.")
 CURSED_WORDS = re.compile(r"Your opponent chooses (\d+) cards from their hand and shuffles those cards into their deck\.")
 BECKON = re.compile(r"Put a Supporter card from your discard pile into your hand\.")
 BASIC_GUARD = re.compile(r"During your opponent['’]s next turn, prevent all damage done to this Pokémon by attacks from Basic Pokémon\.")
@@ -426,7 +437,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
     + [OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
        OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
-       DROP_SHOT, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+       TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -447,8 +458,8 @@ def attack_damage(attack, energy_count, flip):
     m = re.match(r"\d+", str(attack.get("damage") or ""))
     text = attack.get("effect") or ""
     base = int(m.group()) if m else int(g.group(1)) if (g := GUST_ATTACK.search(text)) and g.group(1) else 0
-    if shot := DROP_SHOT.fullmatch(text):
-        return int(shot.group(1))
+    if shot := TARGET_DAMAGE.fullmatch(text):
+        return int(shot["damage"])
     if m2 := TIERS.search(text):
         n = int(m2.group(1))
         heads, out = sum(flip() for _ in range(n)), base
@@ -936,7 +947,9 @@ class Match:
         """`damage` after reductions, Weakness, Resistance and guards; `self.why` says what changed it and `self.calc`
         writes it as a sum for the attack's spotlight ("50×2", "40−10", "(50−10)×2"), None when nothing did. An attack
         `atk` that SHRED says isn't affected by effects on the defender skips its reductions and guards."""
-        pierce = bool(atk and SHRED.search(atk.get("effect") or ""))
+        text = (atk or {}).get("effect") or ""
+        ignore = IGNORE_TYPES.search(text)
+        pierce = SHRED.search(text) or (ignore and ignore["pierce"])
         types = set(self.raw(attacker).get("types") or [])
         self.why, calc, ops = [], str(damage or 0), 0     # "Weakness ×2", "Resistance −30": said after the attack's damage
         def less(n):
@@ -948,8 +961,8 @@ class Match:
             before += self.charm_reduction(attacker)
         out = max(0, damage - before) if damage else damage
         less(before)
-        apply_types = damage and not (defender.zone == "bench" and atk and DROP_SHOT.fullmatch(atk.get("effect") or ""))
-        for w in (self.raw(defender).get("weaknesses") or []) if apply_types else []:
+        apply_types = damage and not (defender.zone == "bench" and TARGET_DAMAGE.fullmatch(text))
+        for w in (self.raw(defender).get("weaknesses") or []) if apply_types and not (ignore and ignore["weak"]) else []:
             if w.get("type") in types:
                 v = str(w.get("value") or "×2")
                 if v.startswith("+"):
@@ -959,7 +972,7 @@ class Match:
                 ops += 1
                 self.why.append(f"{w['type']} Weakness {v.replace('x', '×')}")
                 break
-        for r in (self.raw(defender).get("resistances") or []) if apply_types else []:
+        for r in (self.raw(defender).get("resistances") or []) if apply_types and not ignore else []:
             if r.get("type") in types:
                 v = abs(int(str(r.get("value") or "-30").replace("−", "-")))
                 out = max(0, out - v)
@@ -1068,6 +1081,14 @@ class Match:
             mine = [x for z in ("active", "bench") for x in self.t.zone(a.owner, z)]
             if sum(sym is None or sym in e for x in mine for e in self.energies(x)) >= int(m.group(1)):
                 base += int(m.group(4))
+        if m := ACTIVE_ENERGY.search(text):
+            amount = int(m[1]) * len(self.energies(d))
+            if m[2] == "more":
+                base += amount
+            elif m[2] == "less":
+                base = max(0, base - amount)
+            else:
+                base = amount
         if m := PER_ENERGY_ALL.search(text):
             sym = m.group(3) or (TYPE_SYMBOL[m.group(4)] if m.group(4) else None)
             side = d.owner if m.group(5) else a.owner
@@ -1084,7 +1105,7 @@ class Match:
             base += int(m.group(1))
         if (m := IF_FEW_IN_HAND.search(text)) and len(hand) <= int(m.group(1)):
             base += int(m.group(2))
-        if d.zone == "bench" and DROP_SHOT.fullmatch(text):
+        if d.zone == "bench" and TARGET_DAMAGE.fullmatch(text):
             return base
         boost = a.state.get("attack_boost")
         if base and d.zone == "active" and BOOSTED in a.tags and boost and boost[0] == self.t.turn:
@@ -1329,22 +1350,25 @@ class Match:
         """The attacker's own effects: discarding Energy from it, not attacking next turn. `coin`: the attack's coin
         (True heads) if it already flipped one, for an "If tails" of its own."""
         t, text = self.t, atk.get("effect") or ""
-        if DROP_SHOT.fullmatch(text):
-            text = "Discard all Energy from this Pokémon."
+        if shot := TARGET_DAMAGE.fullmatch(text):
+            text = f"Discard {shot['cost']} from this Pokémon." if shot["cost"] else ""
         for pattern, zone in ((DISCARD, "discard"), (TO_HAND, "hand")):
             if m := pattern.search(text):
                 self.energy_off(a, atk, m, zone)
         if (m := LOCK.search(text)) and (not m.group("flip") or not (coin if coin is not None else t.flip(atk.get("name", "")))):
             a.state["locked"] = (t.turn + 2, m.group("name"))
 
+    def attached_energy(self, a, kind):
+        sym = kind[1] if kind and kind[0] == "{" else TYPE_SYMBOL.get(kind, "?")
+        return [x for x in a.attached if self.raw(x).get("category") == "Energy"
+                and (not kind or kind == "Basic" and is_basic_energy(self.raw(x)) or kind == "Special" and not is_basic_energy(self.raw(x))
+                     or sym in energy_provides(self.raw(x)))]
+
     def energy_off(self, a, atk, m, zone):
         """Takes the Energy a DISCARD or TO_HAND match names off `a`, into its owner's `zone` ("discard" or "hand"). Which
         ones is a choice when they differ: the AI keeps what pays this attack."""
         t, kind = self.t, m.group(2)
-        sym = kind[1] if kind and kind[0] == "{" else TYPE_SYMBOL.get(kind, "?")
-        pool = [x for x in a.attached if self.raw(x).get("category") == "Energy"
-                and (not kind or kind == "Basic" and is_basic_energy(self.raw(x)) or kind == "Special" and not is_basic_energy(self.raw(x))
-                     or sym in energy_provides(self.raw(x)))]
+        pool = self.attached_energy(a, kind)
         n = len(pool) if m.group(1) == "all" else coins(m.group(1)) if m.group(1) != "an" else 1
         got = pool[:n]
         if n < len(pool) and len({self.name(x) for x in pool}) > 1:
@@ -1581,21 +1605,35 @@ class Match:
     def ready_damage_of(self, a, atk):
         return not self.does_nothing(a, atk) and expected_damage(atk, len(self.energies(a))) > 0
 
-    def drop_shot_target(self, a, atk, ask=False):
-        """Pick a target by damage and prizes, including targets on the Bench."""
+    def target_value(self, a, target, atk):
+        base = self.damage(a, target, atk, len(self.energies(a)), lambda: False)
+        damage = self.adjusted(base, a, target, atk)
+        left = self.hp(target) - target.marks
+        return min(damage, left) + (100 * prize_value(self.raw(target)) if damage >= left else 0)
+
+    def damage_targets(self, a, atk, count):
+        """Choose distinct opponents, ranking the AI's options by useful damage and prizes."""
         t, side = self.t, 1 - a.owner
         targets = t.zone(side, "active") + t.zone(side, "bench")
+        if a.owner not in t.humans or count >= len(targets):
+            return sorted(targets, key=lambda x: self.target_value(a, x, atk), reverse=True)[:count]
+        chosen = []
+        for _ in range(count):
+            x = trainers.pick_in_play(self, a.owner, targets, "Choose a Pokémon to damage", "Hit", targets[0])
+            targets.remove(x)
+            chosen.append(x)
+        return chosen
 
-        def value(x):
+    def hit_additional_targets(self, a, atk, targets):
+        t = self.t
+        for x in targets:
             base = self.damage(a, x, atk, len(self.energies(a)), lambda: False)
             damage = self.adjusted(base, a, x, atk)
-            left = self.hp(x) - x.marks
-            return min(damage, left) + (100 * prize_value(self.raw(x)) if damage >= left else 0)
-
-        best = max(targets, key=value)
-        if ask:
-            return trainers.pick_in_play(self, a.owner, targets, "Choose a Pokémon to damage", "Hit", best)
-        return best
+            with t.step(f"{self.name(a)} does {damage} damage to {self.name(x)} on the Bench.", a.owner):
+                t.hit(a, x)
+                if damage:
+                    t.mark(x, x.marks + damage)
+                    t.score(damage)
 
     def lariat_choice(self, a, d, atk, bonus, ask=False):
         """Take the lock if the extra damage secures a knockout or is worth the lost attack."""
@@ -1623,12 +1661,24 @@ class Match:
         n = len(self.energies(a))
         if m := OPTIONAL_LOCK.fullmatch(text):
             atk = self.lariat_choice(a, d, atk, int(m[1]))
-        if DROP_SHOT.fullmatch(text):
-            d = self.drop_shot_target(a, atk)
+        if shot := TARGET_DAMAGE.fullmatch(text):
+            targets = self.damage_targets(a, atk, int(shot["count"]))
+            worth = sum(self.target_value(a, x, atk) for x in targets)
+            if shot["cost"]:
+                amount = shot["cost"].split()[0]
+                worth -= 15 * (n if amount == "all" else min(n, trainers.count(amount)))
+            return worth
         low = self.adjusted(self.damage(a, d, atk, n, lambda: False), a, d, atk)
         avg = self.adjusted((self.damage(a, d, atk, n, lambda: True) + self.damage(a, d, atk, n, lambda: False)) / 2, a, d, atk)
         left = self.hp(d) - d.marks     # damage past what it has left is worth nothing
         worth = min(avg, left) + (100 * prize_value(self.raw(d)) if low >= left else 0)
+        if m := MILL.search(text):
+            size = len(t.zone(d.owner, "deck"))
+            count = int(m["count"] or 1)
+            chance = 0.5 if m["once"] or m["until"] else 1 - 0.5 ** int(m["flips"]) if m["flips"] else 1
+            worth += chance * (1000 if 0 < size <= count else 10 * min(size, count))
+        if (m := MOVE_ENERGY.search(text)) and self.attached_energy(a, m[2]) and t.zone(p, "bench"):
+            worth += 10
         if KO_GUARD.search(text) and low >= left:
             worth += 50
         if m := SHARED_ATTACH.search(text):
@@ -1706,9 +1756,7 @@ class Match:
             if cards and (k := m.group("draw")):
                 v = trainers.draw_worth(self, p, 1 if k == "a" else int(k), len(t.zone(p, "hand")) - n_cost)
                 worth += -40 if v is None else 8 * v
-        if DROP_SHOT.fullmatch(text):
-            worth -= 15 * n
-        elif m := DISCARD.search(text):
+        if m := DISCARD.search(text):
             worth -= 15 * (len(self.energies(a)) if m.group(1) == "all" else trainers.count(m.group(1)) if m.group(1) in ("a", "an") else int(m.group(1)))
         return worth
 
@@ -1748,8 +1796,10 @@ class Match:
                         d = target
                 else:                                   # no Bench: no new Active Pokémon to do the damage to, or Confuse
                     atk = {**atk, "effect": ""}
-            if DROP_SHOT.fullmatch(atk.get("effect") or ""):
-                d = self.drop_shot_target(a, atk, ask=True)
+            additional = []
+            if shot := TARGET_DAMAGE.fullmatch(atk.get("effect") or ""):
+                targets = self.damage_targets(a, atk, int(shot["count"]))
+                d, *additional = sorted(targets, key=lambda x: x.zone != "active")
             t.hit(a, d)
             if REVEAL_HAND.search(atk.get("effect") or ""):
                 hand = t.zone(o, "hand")
@@ -1760,7 +1810,7 @@ class Match:
             self.revealed = None                        # the picks count for this attack only
             why = f" ({', '.join(self.why)})" if dmg is not None and self.why else ""
             heads = coin[0] if coin and TAILS_NOTHING.search(atk.get("effect") or "") else None
-            if atk.get("damage") or DROP_SHOT.fullmatch(atk.get("effect") or ""):
+            if atk.get("damage") or shot:
                 spot["n"] = dmg                         # after Weakness and Resistance, in a circle on its spotlight
                 if self.calc:
                     spot["calc"] = self.calc            # shown as the sum first ("50×2"), then dmg
@@ -1776,7 +1826,11 @@ class Match:
                         self.inflict(a, ["Burned"])
             if heads is False:                          # tails: nor its effects or costs
                 return False
+            self.hit_additional_targets(a, atk, additional)
             self.after_effects(a, atk, coin[0] if coin else None)
+            for x in additional:
+                if x.marks >= self.hp(x) and self.knock_out(p, x, attack_damage=True):
+                    return True
             if self.effects(a, d, atk, heads, hand_paid, damage_ko):
                 return True
         if d.marks >= self.hp(d) and self.knock_out(p, d, attack_damage=damage_ko):
@@ -1818,6 +1872,47 @@ class Match:
         return [(pk, e) for pk in self.t.zone(side, "active") + self.t.zone(side, "bench")
                 if not self.shielded(pk, a) for e in pk.attached
                 if self.raw(e).get("category") == "Energy" and not is_basic_energy(self.raw(e))]
+
+    def mill(self, p, match, name):
+        """Discard from the top, resolving any flips before taking the available cards."""
+        t = self.t
+        count = int(match["count"] or 1)
+        if match["until"]:
+            heads = 0
+            while t.flip(name):
+                heads += 1
+            count *= heads
+        elif match["flips"] or match["once"]:
+            count *= sum(t.flip(name) for _ in range(int(match["flips"] or 1)))
+        cards = t.zone(p, "deck")[:count]
+        if cards:
+            names = ", ".join(self.name(x) for x in cards)
+            with t.step(f"{t.names[p]} discards {names} from the top of their deck.", p):
+                for card in cards:
+                    t.reveal(card)
+                    t.move(card, "discard")
+
+    def move_energy_to_bench(self, a, match):
+        t, p = self.t, a.owner
+        targets = [x for x in t.zone(p, "bench") if not self.no_attach(x)]
+        cards = self.attached_energy(a, match[2])
+        if not cards or not targets:
+            return
+        count = len(cards) if match[1] == "all" else min(len(cards), trainers.count(match[1]))
+        chosen = cards
+        if count < len(cards):
+            chosen = trainers.choose_cards(self, p, cards, count, "Choose Energy to move to the Bench", exact=True)
+        if match["split"]:
+            for card in chosen:
+                pk = trainers.attach_target(self, p, card, targets, f"Move {self.name(card)} to which Benched Pokémon?")
+                with t.step(f"{t.names[p]} moves {self.name(card)} from {self.name(a)} to {self.name(pk)}.", p):
+                    t.attach(card, pk)
+            return
+        pk = trainers.attach_target(self, p, chosen[0], targets, "Choose a Benched Pokémon to receive the Energy")
+        names = ", ".join(self.name(x) for x in chosen)
+        with t.step(f"{t.names[p]} moves {names} from {self.name(a)} to {self.name(pk)}.", p):
+            for card in chosen:
+                t.attach(card, pk)
 
     def basic_energy_in_hand(self, p):
         return [x for x in self.t.zone(p, "hand") if is_basic_energy(self.raw(x))]
@@ -1870,6 +1965,8 @@ class Match:
             a.state["guard"] = (t.turn + 1, int(m.group(1)), False)
             a.state["guard_by"] = atk.get("name", "")
             self.guard_tag(a, f"−{m.group(1)} damage")
+        if m := MOVE_ENERGY.search(text):
+            self.move_energy_to_bench(a, m)
         if m := SHARED_ATTACH.search(text):
             self.shared_attach(d.owner, int(m[1]))
             self.shared_attach(a.owner, int(m[1]))
@@ -1967,6 +2064,8 @@ class Match:
                 hand = t.zone(d.owner, "hand")
                 n = next((trainers.count(g) for g in m.groups()[1:] if g), 1)
                 self.take_from_hand(d.owner, t.rng.sample(hand, min(n, len(hand))), where)
+        if m := MILL.search(text):
+            self.mill(d.owner, m, atk.get("name", ""))
         if (m := HAND_DOWN_TO.search(text)) and len(hand := t.zone(d.owner, "hand")) > int(m.group(1) or m.group(2)):
             self.take_from_hand(d.owner, t.rng.sample(hand, len(hand) - int(m.group(1) or m.group(2))), "discard")
         if (m := THEY_DISCARD.search(text)) and t.zone(d.owner, "hand") and (not m.group("if_you_do") or hand_paid):
