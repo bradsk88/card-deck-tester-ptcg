@@ -72,6 +72,12 @@ HEAL_SELF = re.compile(r"Heal (\d+) damage from this Pokémon\.")
 # Fresh-Picked Fruit (Tropius sv01-007) and its siblings: heal 1 of your (Benched) Pokémon, a person picks, or each of them;
 # older cards "Remove N damage counters"
 HEAL_OTHERS = re.compile(r"(?:Heal (\d+) damage|Remove (\d+) damage counters?) from (1|each) of your (Benched )?Pokémon\.")
+SOLIDARITY = re.compile(r"If you have (.+?, and [^,]+) in play, ignore all Colorless Energy in the costs of attacks used by this Pokémon\.")
+DISCARD_COST = re.compile(r'If your opponent has any cards in their discard pile that have "([^"]+)" in the name, '
+                          r'this Pokémon can use the (.+?) attack for (\{C\}(?:\{C\})*)\.')
+DISCARD_STADIUM = re.compile(r"(?:^|(?<=\. ))(?:(You may )discard|Discard) a Stadium in play\.(?: If you do, this attack does (\d+) more damage\.)?")
+RETURN_SELF = re.compile(r"(?:(You may )put|Put) this Pokémon and all attached cards into your hand\.")
+PEEK_SHUFFLE = re.compile(r"Look at the top card of your opponent['’]s deck\. You may have your opponent shuffle their deck\.")
 ATTACK_CHECK = re.compile(r"During your opponent['’]s next turn, if the Defending Pokémon tries to (?:use an attack|attack), "
                           r"your opponent flips (?:a coin\. If tails|(?P<two>2 coins)\. If either of them is tails), "
                           r"that attack doesn['’]t happen\.")
@@ -206,7 +212,7 @@ PER_HAND_KIND = re.compile(r"This attack does (\d+) damage for each (Trainer|Sup
 IF_HAND_ENERGY = re.compile(r"If you find any Energy cards there, this attack does (\d+) more damage\.")
 IF_FEW_IN_HAND = re.compile(rf"If your opponent has (\d+) or fewer cards in {THEIR} hand, this attack does (\d+) more damage\.")
 # like the Trainers that do it (trainers.do_bench): "a", "up to 2" or "2" Basic Pokémon from the deck onto the Bench
-BENCH_SEARCH = re.compile(r"Search your deck for (?:up to (\d+)|a|an|(\d+)) (Basic Pokémon|Basic [\w.'-]+'s Pokémon) and put (?:it|them) "
+BENCH_SEARCH = re.compile(r"(?:(You may )search|Search) your deck for (?:up to (\d+)|(any number of|an?|\d+)) (Basic Pokémon|Basic [\w.'-]+'s Pokémon) and put (?:it|them) "
                           r"onto your Bench\. (?:Then, shuffle your deck|Shuffle your deck afterward)\.")
 # Energy from the discard pile onto your Pokémon, in every wording but those naming one Pokémon or group (214 attacks in TCGdex):
 # group 2/3 the count (up to / exactly; neither: 1), 5/6 its type ({R} or Fire: a basic one), 7 where it goes
@@ -325,7 +331,7 @@ MORE_HP = [(re.compile(pat), scope) for pat, scope in [
 def always_on(raw, i):
     """Whether the ability applies continuously in play."""
     eff = ability_text((raw.get("abilities") or [])[i])
-    return (any(pat.fullmatch(eff) for pat in (STADIUM_BLOCK, ACE_LOCK, trainers.TRAINER_SHIELD))
+    return (any(pat.fullmatch(eff) for pat in (STADIUM_BLOCK, ACE_LOCK, SOLIDARITY, DISCARD_COST, trainers.TRAINER_SHIELD))
             or any(pat.fullmatch(eff) for pat, *_ in LESS_DAMAGE + MORE_HP))
 
 
@@ -453,7 +459,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip a coin for each Energy attached to this Pokémon\. This attack does \d+ (?:damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:\d+|a) coins?\. This attack does \d+ (?:more damage for each heads|damage for each heads|(?:damage )?times the number of heads)\.",
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
-    + [ATTACK_CHECK, DAMAGED_BENCH, NO_REPEAT, DAMAGE_GUARD, SELF_MILL, COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
+    + [RETURN_SELF, DISCARD_STADIUM, PEEK_SHUFFLE, ATTACK_CHECK, DAMAGED_BENCH, NO_REPEAT, DAMAGE_GUARD, SELF_MILL, COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
        OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
        TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
@@ -648,6 +654,8 @@ class Match:
             for ab in self.raw(active).get("abilities") or []:
                 if STADIUM_BLOCK.fullmatch(ability_text(ab)):
                     return f"{self.name(active)} prevents playing Stadiums ({ab.get('name')})"
+        if kind == "trench" and not self.trench_partner(p, x):
+            return "Requires both different halves of Legendary Trench in hand"
         if kind == "ange":
             return None if here and self.name(here) == "Prism Tower" else "Requires Prism Tower in play"
         if self.stadium_turn.get(p) == self.t.turn:
@@ -656,22 +664,48 @@ class Match:
             return f"{self.name(x)} is already in play"
         return None
 
+    def trench_partner(self, p, x):
+        other = trainers.TRENCH_PAIRS.get(self.raw(x).get("id"))
+        return next((c for c in self.t.zone(p, "hand") if other and self.raw(c).get("id") == other), None)
+
     def play_stadium(self, p, x):
         """`x` goes into play; the Stadium there before goes to its owner's discard pile."""
         t, old = self.t, self.stadium()
+        partner = self.trench_partner(p, x)
+        if trainers.stadium_kind(self.raw(x)) == "trench" and not partner:
+            return
         gone = f" {self.name(old)} goes to the discard pile." if old else ""
         with t.step(f"{t.names[p]} plays {self.name(x)}.{gone}", p):
             if old:
                 t.move(old, "discard", spill=True)
             t.move(x, "stadium")
+            if partner:
+                t.attach(partner, x)
+                t.played(partner)
+                t.reveal(partner)
             t.played(x)
             t.reveal(x)
         self.stadium_turn[p] = t.turn
+        self.stadium_left(p, old)
+
+    def stadium_left(self, p, old, attacking=False):
+        t = self.t
         if old and trainers.stadium_kind(self.raw(old)) == "ange":
             for side in (p, 1 - p):
-                for pk in t.zone(side, "bench") + t.zone(side, "active"):
+                for pk in t.zone(side, "bench") + ([] if attacking else t.zone(side, "active")):
                     if self.name(pk) == "Mega Floette ex" and pk.marks >= self.hp(pk) and self.knock_out(1 - side, pk):
                         return
+
+    def discard_stadium(self, p, attacking=False):
+        old = self.stadium()
+        if old:
+            with self.t.step(f"{self.name(old)} goes to the discard pile.", p):
+                self.t.move(old, "discard", spill=True)
+            self.stadium_left(p, old, attacking)
+
+    def healing(self, amount):
+        here = self.stadium()
+        return amount * 2 if here and trainers.stadium_kind(self.raw(here)) == "trench" else amount
 
     def use_stadium(self, p):
         """`p` uses the Stadium in play (trainers.stadium_plan) for this turn."""
@@ -687,6 +721,9 @@ class Match:
         pl = trainers.stadium_plan(self.raw(x))
         if pl:
             return trainers.worth(self, p, x, pl) or 0
+        if trainers.stadium_kind(self.raw(x)) == "trench":
+            side = self.t.zone(p, "active") + self.t.zone(p, "bench")
+            return 1 if any(pk.marks for pk in side) else 0.25
         if trainers.stadium_kind(self.raw(x)) == "retreat":
             active = self.t.zone(p, "active")
             if not active or not self.t.zone(p, "bench") or self.free_retreat(active[0]):
@@ -924,11 +961,22 @@ class Match:
     def attacks(self, piece):
         attacks = self.raw(piece).get("attacks") or []
         reduction = sum(m["cost"].count("{C}") for m in trainers.choice_bands(self, piece))
-        if not reduction:
+        alternate = {}
+        for ab in self.raw(piece).get("abilities") or []:
+            text = ability_text(ab)
+            if m := SOLIDARITY.fullmatch(text):
+                names = set(m[1].replace(", and ", ", ").split(", "))
+                side = self.t.zone(piece.owner, "active") + self.t.zone(piece.owner, "bench")
+                if names <= {self.name(pk) for pk in side}:
+                    reduction = max((len(atk.get("cost") or []) for atk in attacks), default=0)
+            if m := DISCARD_COST.fullmatch(text):
+                if any(m[1] in self.name(x) for x in self.t.zone(1 - piece.owner, "discard")):
+                    alternate[m[2]] = ["Colorless"] * m[3].count("{C}")
+        if not reduction and not alternate:
             return attacks
         adjusted = []
         for atk in attacks:
-            cost = list(atk.get("cost") or [])
+            cost = list(alternate.get(atk.get("name"), atk.get("cost") or []))
             for _ in range(min(reduction, cost.count("Colorless"))):
                 cost.remove("Colorless")
             adjusted.append({**atk, "cost": cost})
@@ -1114,6 +1162,8 @@ class Match:
             base += int(m.group(1))
         if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("evolved_from")):
             base += int(m.group("more"))
+        if (m := DISCARD_STADIUM.search(text)) and m[2] and self.stadium() and atk.get("discard_stadium", True):
+            base += int(m[2])
         if (m := OWN_STADIUM.search(text)) and self.t.zone(a.owner, "stadium"):
             base += int(m[1])
         if (m := DAMAGED_BENCH.search(text)) and any(x.marks for x in self.t.zone(a.owner, "bench")):
@@ -1650,6 +1700,10 @@ class Match:
             return False
         # any attack that does damage or is worth something beats passing, however much its costs take off
         choices = [(self.fuzzed(w), atk) for atk in self.payable(a) if (w := self.attack_worth(a, d, atk)) > 0 or self.ready_damage_of(a, atk)]
+        if not t.zone(p, "bench"):
+            choices = [(w, atk) for w, atk in choices if not (m := RETURN_SELF.fullmatch(atk.get("effect") or ""))
+                       or m[1] or self.target_value(a, d, atk) > self.hp(d) - d.marks
+                       and (not t.zone(o, "bench") or len(t.zone(p, "prizes")) <= prize_value(self.raw(d)))]
         if not choices:
             return False
         return self.strike(p, max(choices, key=lambda c: c[0])[1])
@@ -1740,6 +1794,11 @@ class Match:
                 return options[int(choice.split(":")[1])][1]
             return max(options, key=lambda pair: self.attack_worth(a, d, pair[1]))[1]
 
+    def bench_search(self, match):
+        count = match[2] or match[3]
+        n = BENCH_SIZE if count == "any number of" else trainers.count(count)
+        return type("BenchSearch", (), {"group": lambda _, i: {2: n, 3: match[4]}[i]})()
+
     def attack_worth(self, a, d, atk):
         """What `a` using `atk` on `d` is worth to the AI, in about points of damage: its damage, a Knock Out (even
         with every coin tails) by the Prize cards it takes, and what its effects do for or cost it."""
@@ -1784,8 +1843,14 @@ class Match:
             worth += min(int(m.group(1)), self.ready_damage(d))
         if m := BENCH_SEARCH.search(text):
             room = 5 - len(t.zone(p, "bench"))
-            found = sum(1 for x in t.zone(p, "deck") if self.is_basic(x))
-            worth += 30 * min(int(m.group(1) or m.group(2) or 1), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
+            search = self.bench_search(m)
+            test = trainers.kind_test(self, search.group(3))
+            found = sum(1 for x in t.zone(p, "deck") if test(x))
+            worth += 30 * min(search.group(2), room, found) * (1.5 if len(t.zone(p, "bench")) < 2 else 1)
+        if PEEK_SHUFFLE.search(text) and t.zone(d.owner, "deck"):
+            worth += 10
+        if DISCARD_STADIUM.search(text) and self.stadium() and self.stadium().owner != p:
+            worth += 15
         if m := DISCARD_ATTACH.search(text):
             worth += 12 * len(self.discard_attach_plan(a, m))
         if m := BENCH_ENERGY.search(text):
@@ -1828,7 +1893,7 @@ class Match:
         if (m := HAND_DOWN_TO.search(text)) and hand > int(m.group(1) or m.group(2)):
             worth += 12 * (hand - int(m.group(1) or m.group(2)))
         if m := HEAL_SELF.search(text):
-            worth += min(a.marks, int(m.group(1))) * 0.6
+            worth += min(a.marks, self.healing(int(m.group(1)))) * 0.6
         if m := HEAL_OTHERS.search(text):
             healed = [min(self.heal_amount(m), y.marks) for y in self.heal_targets(a, m)]
             worth += (sum(healed) if m.group(3) == "each" else max(healed, default=0)) * 0.6
@@ -1896,6 +1961,14 @@ class Match:
                     a.state["lariat_lock"] = t.turn + 2
                     t.tag(a, a.tags + [ATTACK_LOCK])
                     atk = chosen
+            stadium = self.stadium()
+            if stadium and (m := DISCARD_STADIUM.search(atk.get("effect") or "")) and m[1]:
+                discard = bool(m[2]) or stadium.owner != p
+                if p in t.humans:
+                    discard = t.choose(p, f"Discard {self.name(stadium)}?", [
+                        {"id": "discard", "label": "Discard", "uids": [stadium.uid]},
+                        {"id": "keep", "label": "Keep in play"}]) == "discard"
+                atk = {**atk, "discard_stadium": discard}
             spot = t.reveal(a, atk.get("name", ""))
             hand_paid = self.pay_hand_cost(a, atk)      # first: "Discard a Basic {G} Energy card from your hand. If you can't, ..."
             self.reveal_for(a, atk)                     # "Reveal any number of ... from your hand": counted by its damage
@@ -1949,6 +2022,20 @@ class Match:
             return True
         if a.zone == "active" and a.marks >= self.hp(a):     # e.g. the damage it does to itself
             return self.knock_out(o, a)
+        if m := RETURN_SELF.fullmatch(atk.get("effect") or ""):
+            if m[1]:
+                if p in t.humans:
+                    take = t.choose(p, f"Return {self.name(a)} and all attached cards to your hand?", [
+                        {"id": "take", "label": "Return to hand"}, {"id": "stay", "label": "Stay in play"}]) == "take"
+                else:
+                    take = a.marks and t.zone(p, "bench")
+                if not take:
+                    return False
+            with t.step(f"{self.name(a)} and all attached cards return to hand.", p):
+                for piece in [a] + a.under + a.attached:
+                    piece.state.clear()
+                t.move(a, "hand", spill=True)
+            return self.promote(p)
         return False
 
     def attack_gust(self, p, a, atk, n):
@@ -1968,7 +2055,7 @@ class Match:
         return x
 
     def heal_amount(self, m):
-        return int(m.group(1)) if m.group(1) else 10 * int(m.group(2))
+        return self.healing(int(m.group(1)) if m.group(1) else 10 * int(m.group(2)))
 
     def heal_targets(self, a, m):
         """HEAL_OTHERS's damaged Pokémon of `a`'s owner: Benched only, or the Active too."""
@@ -2056,6 +2143,23 @@ class Match:
             target = trainers.attach_target(self, p, card, targets, f"Attach {self.name(card)} to which Pokémon?")
             self.attach_card(p, card, target)
 
+    def peek_shuffle(self, p):
+        t, other = self.t, 1 - p
+        deck = t.zone(other, "deck")
+        if not deck:
+            return
+        top = deck[0]
+        if p in t.humans:
+            shuffle = t.choose(p, f"Top card is {self.name(top)}. Shuffle the opponent's deck?", [
+                {"id": "shuffle", "label": "Shuffle", "uids": [top.uid]},
+                {"id": "keep", "label": "Leave on top"}]) == "shuffle"
+        else:
+            shuffle = trainers.need(self, other, top) >= 3
+        with t.step(f"{t.names[p]} looks at the top card of {t.names[other]}'s deck and "
+                    f"{'has it shuffled' if shuffle else 'leaves it there'}.", p):
+            if shuffle:
+                t.shuffle(other)
+
     def effects(self, a, d, atk, heads=None, hand_paid=False, damage_ko=False):
         """What the attack does besides its damage and the attacker's own costs (after_effects). `heads`: the coin
         already flipped for "If tails, this attack does nothing", which a later "If heads," with no coin of its own
@@ -2067,8 +2171,8 @@ class Match:
             with t.step(f"{self.name(a)} does {m.group(1)} damage to itself.", a.owner):
                 t.mark(a, a.marks + int(m.group(1)))
         if (m := HEAL_SELF.search(text)) and a.marks:
-            with t.step(f"{self.name(a)} heals {min(a.marks, int(m.group(1)))} damage.", a.owner):
-                t.mark(a, max(0, a.marks - int(m.group(1))))
+            with t.step(f"{self.name(a)} heals {min(a.marks, self.healing(int(m.group(1))))} damage.", a.owner):
+                t.mark(a, max(0, a.marks - self.healing(int(m.group(1)))))
         if (m := HEAL_OTHERS.search(text)) and (ys := self.heal_targets(a, m)):
             n = self.heal_amount(m)
             if m.group(3) == "1":
@@ -2158,9 +2262,18 @@ class Match:
         if (m := STRIKE_DOWN.search(text)) and not self.shielded(d, a) and d.marks // 10 >= int(m.group(1)) and d.marks < self.hp(d):
             with t.step(f"{self.name(d)} has {d.marks // 10} damage counters, so it is Knocked Out.", a.owner):
                 t.mark(d, self.hp(d))
-        if m := BENCH_SEARCH.search(text):     # in do_bench's terms: group 2 the count (None: 1), group 3 what it finds
-            n, kind = m.group(1) or m.group(2), m.group(3)
-            trainers.do_bench(self, a.owner, type("M", (), {"group": lambda _, i: {2: n, 3: kind}[i]})(), None)
+        if DISCARD_STADIUM.search(text) and atk.get("discard_stadium", True):
+            self.discard_stadium(a.owner, attacking=True)
+            if t.winner is not None:
+                return True
+        if PEEK_SHUFFLE.search(text):
+            self.peek_shuffle(a.owner)
+        if m := BENCH_SEARCH.search(text):
+            if not m[1] or a.owner not in t.humans or t.choose(a.owner, "Search your deck for Basic Pokémon?", [
+                    {"id": "search", "label": "Search"}, {"id": "skip", "label": "Skip"}]) == "search":
+                trainers.do_bench(self, a.owner, self.bench_search(m), None)
+                if t.winner is not None:
+                    return True
         if m := COLORFUL_CATCH.search(text):
             self.colorful_catch(a.owner, int(m[1]))
         if m := RECOVER_DUSKULL.search(text):
@@ -2582,6 +2695,10 @@ class Match:
             return True
         if not was_active:     # a Benched one: the Active stays
             return False
+        return self.promote(o)
+
+    def promote(self, o):
+        t, p = self.t, 1 - o
         bench = t.zone(o, "bench")
         if not bench:
             t.end(p, f"{t.names[o]} has no Pokémon left in play, so {t.names[p]} wins.")

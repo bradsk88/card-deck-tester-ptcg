@@ -826,6 +826,89 @@ def do_look_for(mt, p, m, card):
             t.shuffle(p)
 
 
+def energy_targets(mt, p, m):
+    t = mt.t
+    pieces = list(t.zone(p, "bench"))
+    if not m.groupdict().get("bench"):
+        pieces += t.zone(p, "active")
+    kind = m.groupdict().get("kind")
+    return [x for x in pieces if not mt.no_attach(x) and (not kind or kind in (mt.raw(x).get("types") or [])
+            or mt.has_type(x, kind.strip("{}")))]
+
+
+def top_energy_worth(mt, p, m, card):
+    if energy_targets(mt, p, m) and mt.t.zone(p, "deck"):
+        return 2.5
+    return None
+
+
+def top_energy(mt, p, m, card):
+    t = mt.t
+    top = t.zone(p, "deck")[:int(m["top"])]
+    pool = [x for x in top if is_basic_energy(mt.raw(x))]
+    targets = energy_targets(mt, p, m)
+    if not targets:
+        return
+    chosen = choose_cards(mt, p, pool, len(top), "Choose Basic Energy to attach", among=top, kind="Basic Energy")
+    with t.step(f"{t.names[p]} looks at the top {mt.plural(len(top), 'card')} and shuffles the remaining deck.", p):
+        for energy in chosen:
+            target = attach_target(mt, p, energy, targets, f"Attach {mt.name(energy)} to which Pokémon?")
+            with t.step(f"Attaches {mt.name(energy)} to {mt.name(target)}."):
+                t.attach(energy, target)
+        t.shuffle(p)
+
+
+def targeted_energy_worth(mt, p, m, card):
+    targets = energy_targets(mt, p, m)
+    if not targets or not mt.t.zone(p, "deck"):
+        return None
+    cards = [x for x in mt.t.zone(p, "deck") if is_basic_energy(mt.raw(x)) and m["energy"] in energy_provides(mt.raw(x))]
+    return min(len(cards), len(targets), int(m["limit"]))
+
+
+def targeted_energy(mt, p, m, card):
+    t = mt.t
+    targets = energy_targets(mt, p, m)
+    picked = []
+    for _ in range(min(int(m["limit"]), len(targets))):
+        if p in t.humans:
+            pick = t.choose(p, "Choose a Pokémon to receive Energy", [
+                {"id": f"onto:{x.uid}", "label": mt.name(x), "uids": [x.uid]} for x in targets]
+                + [{"id": "done", "label": "Done"}])
+            if pick == "done":
+                break
+            target = t.pieces[int(pick.split(":")[1])]
+        else:
+            def gain(x):
+                need = mt.best_attack_need(x)[0]
+                return need - mt.best_attack_need(x, [{m["energy"]}])[0], x.zone == "bench" if m["poison"] else x.zone == "active"
+            target = max(targets, key=gain)
+        picked.append(target)
+        targets.remove(target)
+    if not picked:
+        return
+    deck = t.zone(p, "deck")
+    pool = [x for x in deck if is_basic_energy(mt.raw(x)) and m["energy"] in energy_provides(mt.raw(x))]
+    poisoned = None
+    with t.step(f"{t.names[p]} searches their deck.", p):
+        for target in picked:
+            got = choose_cards(mt, p, pool, 1, f"Choose Energy for {mt.name(target)}", among=deck,
+                               kind=f"Basic {SYMBOL_TYPE[m['energy']]} Energy")
+            if got:
+                energy = got[0]
+                pool.remove(energy)
+                with t.step(f"Attaches {mt.name(energy)} to {mt.name(target)}."):
+                    t.attach(energy, target)
+                if m["poison"] and target.zone == "active":
+                    poisoned = target
+            if not pool:
+                break
+        t.shuffle(p)
+        if poisoned and not tool_immune(mt, poisoned):
+            with t.step(f"{mt.name(poisoned)} is Poisoned."):
+                mt.inflict(poisoned, ["Poisoned"])
+
+
 def generator_targets(mt, p, sym):
     return [x for x in mt.t.zone(p, "bench") if sym in {TYPE_SYMBOL.get(y) for y in mt.raw(x).get("types") or []}]
 
@@ -1148,7 +1231,7 @@ def heal_damaged(mt, p, m, card):
 
 
 def heal_worth(mt, p, m, card):
-    n, ds = int(m.group(1)), heal_damaged(mt, p, m, card)
+    n, ds = mt.healing(int(m.group(1))), heal_damaged(mt, p, m, card)
     if not ds:
         return None
     healed = [min(n, y.marks) for y in ds]
@@ -1157,7 +1240,7 @@ def heal_worth(mt, p, m, card):
 
 def do_heal(mt, p, m, card):
     """'Heal N damage from 1 of your Pokémon' (Fermented Juice, Potion), your Active, this Pokémon or each of yours."""
-    t, n, ds = mt.t, int(m.group(1)), heal_damaged(mt, p, m, card)
+    t, n, ds = mt.t, mt.healing(int(m.group(1))), heal_damaged(mt, p, m, card)
     if m.group(2) == "1 of your Pokémon" and ds:
         ds = [pick_in_play(mt, p, ds, "Choose your Pokémon to heal", "Heal", max(ds, key=lambda y: (min(n, y.marks), y.zone == "active")))]
     for y in ds:
@@ -1355,6 +1438,13 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      False),                                   # Abilities: Battle-Hardened (as it's benched), Fiery Flapping
     (r"If you attached Energy to a Pokémon in this way, draw (a|\d+) cards?\.", ZERO, do_draw_if_attached, False),     # Teal Dance
     (HAND_ATTACH_TO, hand_attach_to_worth, do_hand_attach_to, False),
+    (r"Look at the top (?P<top>\d+) cards of your deck and attach any number of Basic Energy cards you find there "
+     r"to your (?:(?P<kind>Dragon|Grass|Fire|Water|Lightning|Psychic|Fighting|Darkness|Metal|Fairy|Colorless) )?Pokémon "
+     r"in any way you like\. Shuffle the other cards back into your deck\.", top_energy_worth, top_energy, False),
+    (rf"Choose up to (?P<limit>\d+) of your (?:(?P<bench>Benched)|(?P<kind>\{{[{SYMBOLS}]\}})) Pokémon\. "
+     rf"For each of those Pokémon, search your deck for a Basic \{{(?P<energy>[{SYMBOLS}])\}} Energy card and attach it to that Pokémon\. "
+     r"Then, shuffle your deck\.(?P<poison> If you attached Energy to your Active Pokémon in this way, it is now Poisoned\.)?",
+     targeted_energy_worth, targeted_energy, False),
     (r"Look at the top (\d+) cards of your deck and put (\d+) of them into your hand\. Shuffle the other cards and put them on the bottom of your deck\.",
      look_worth, do_look, False),
     (LOOK_FOR, look_for_worth, do_look_for, False),
@@ -1504,19 +1594,24 @@ def stadium_plan(raw):
     return plan({"id": f"{raw.get('id')}#stadium", "effect": text})
 
 
+TRENCH_PAIRS = {"me06-098": "me06-099", "me06-099": "me06-098"}
+
+
 def ai_plays_stadium(raw):
     """Whether the AI plays Stadium `raw`: including one that can prevent deck-out."""
     kind = stadium_kind(raw)
     if kind == "retreat":
         match = RETREAT_STADIUM.fullmatch(raw["effect"].strip())
         return not match or match["how"] == "less"
-    return kind in ("use", "bench-toll", "topdeck", "ange")
+    return kind in ("use", "bench-toll", "topdeck", "ange", "trench")
 
 
 def stadium_kind(raw):
     """The STADIUMS kind covering all of a Stadium's text ("use": one stadium_plan reads), or None if this app can't
     play it yet."""
     text = (raw.get("effect") or "").strip()
+    if raw.get("id") in TRENCH_PAIRS:
+        return "trench"
     return next((kind for pat, kind in STADIUMS if pat.fullmatch(text)), None) or ("use" if stadium_plan(raw) else None)
 
 
@@ -1585,8 +1680,8 @@ def ability_plan(raw, i):
     return plan({"id": f"{raw.get('id')}#ability{i}", "effect": (m.group(1) or "") + need + body})
 
 
-TRIGGER = re.compile(r"When you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench)"
-                     r"(?: during your turn)?, you may (\w)(.*)", re.S)
+TRIGGER = re.compile(r"(?:Once during your turn, )?[Ww]hen you play this Pokémon from your hand (to evolve 1 of your Pokémon|onto your Bench)"
+                     r"(?: during your turn)?, you may (?:use this Ability\. )?(\w)(.*)", re.S)
 
 
 def trigger_plan(raw, i):
