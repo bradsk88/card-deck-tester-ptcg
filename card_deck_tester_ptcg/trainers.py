@@ -103,6 +103,8 @@ def kind_test(mt, kind):
         return lambda x: True
     if kind == "Pokémon":
         return mt.is_pokemon
+    if kind == "Shedinja":
+        return lambda x: mt.is_pokemon(x) and mt.name(x) == kind
     if kind == "Evolution Pokémon":
         return lambda x: mt.is_pokemon(x) and not mt.is_basic(x)
     if kind == "Basic Pokémon":
@@ -264,7 +266,8 @@ def do_ability_cost(mt, p, m, card):
     """'You must discard ... in order to use this Ability' (Flashing Draw, Iono's Kilowattrel sv09-055; Trade): paid first."""
     t = mt.t
     cands, n = ability_cost_cards(mt, p, m, card), ability_cost_n(m)
-    got = choose_cards(mt, p, cands, n, f"Choose {'a card' if n == 1 else 'the cards'} to discard for {mt.name(card)}'s Ability",
+    source = mt.name(card) if mt.raw(card).get("trainerType") == "Stadium" else f"{mt.name(card)}'s Ability"
+    got = choose_cards(mt, p, cands, n, f"Choose {'a card' if n == 1 else 'the cards'} to discard for {source}",
                        ai=sorted(cands, key=lambda x: need(mt, p, x))[:n], exact=True)
     with t.step(f"{t.names[p]} discards {', '.join(mt.name(x) for x in got)}{' from ' + mt.name(card) if m.group(3) != 'your hand' else ''}.", p):
         for x in got:
@@ -463,6 +466,23 @@ def do_counters_on(mt, p, m, card):
         for y in picks:
             t.mark(y, y.marks + 10 * per, source=card)
     knock_out_marked(mt, p, picks)
+
+
+def type_draw_count(mt, p, m):
+    return mt.in_play_count(p, lambda match, pk: match.has_type(pk, m[4])) - len(mt.t.zone(p, "hand"))
+
+
+def type_draw_worth(mt, p, m, card):
+    cost = ability_cost_worth(mt, p, m, card)
+    n = type_draw_count(mt, p, m) + ability_cost_n(m)
+    if cost is None or n <= 0:
+        return None
+    return less(draw_worth(mt, p, n, 0), -cost)
+
+
+def do_type_draw(mt, p, m, card):
+    do_ability_cost(mt, p, m, card)
+    draw(mt, p, type_draw_count(mt, p, m))
 
 
 def until_n(mt, p, m):
@@ -1387,6 +1407,8 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
     (r"You can (?:use|play) this card only when it is the last card in your hand\.", lambda mt, p, m, c: 0.0 if last_can(mt, p, m, c) else None,
      do_last, False),
     (r"You must discard (a|an|\d+) (.+?) from (your hand|this Pokémon) in order to use this Ability\.", ability_cost_worth, do_ability_cost, False),
+    (rf"Discard (an) (Energy card) from (your hand) in order to draw cards until you have as many cards "
+     rf"in your hand as you have \{{([{SYMBOLS}])\}} Pokémon in play\.", type_draw_worth, do_type_draw, False),
     (r"Draw cards until you have (?:exactly )?(\d+) cards in your hand\.", lambda mt, p, m, c: draw_worth(mt, p, until_n(mt, p, m), 0) if until_n(mt, p, m) > 0 else None,
      do_until, False),
     (rf"This Pokémon has any \{{([{SYMBOLS}])\}} Energy attached\.", lambda mt, p, m, c: 0.0 if has_energy(mt, c, m.group(1)) else None,

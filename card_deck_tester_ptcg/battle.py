@@ -132,7 +132,9 @@ BASIC_GUARD = re.compile(r"During your opponent['’]s next turn, prevent all da
 BASIC_SHIELD = "No damage from Basic Pokémon"
 RETALIATE = re.compile(r"If any of your Pokémon were Knocked Out by damage from an attack during your opponent['’]s last turn, "
                        r"this attack does (\d+) more damage\.")
-CURSED_EDGE = re.compile(r"Discard all Special Energy from all of your opponent['’]s Pokémon\.")
+VICTORY = re.compile(r"If you use this attack when you have exactly (\d+) Prize cards? remaining, you win this game\.")
+BENCH_PAIR = re.compile(r"If ([\w.'’ -]+) and ([\w.'’ -]+) are on your Bench, this attack does (\d+) more damage\.")
+CURSED_EDGE = re.compile(r"Discard all (Pokémon Tools and )?Special Energy from all of your opponent['’]s Pokémon\.")
 CHARM = re.compile(r"During your opponent['’]s next turn, attacks used by the Defending Pokémon do (\d+) less damage "
                    r"\(before applying Weakness and Resistance\)\.")
 JAMMER = re.compile(r"During your opponent['’]s next turn, they can['’]t play any Pokémon from their hand to evolve their Pokémon\.")
@@ -256,7 +258,7 @@ STRIKE_DOWN = re.compile(r"If your opponent's Active Pokémon has (\d+) or more 
 # "... for each damage counter on this Pokémon / on <its own name>" (Rage) or "on your opponent's Active Pokémon / the
 # Defending Pokémon" (Mad Bite, Bloodmoon Ursaluna sv06.5-025; Brutal Edge's "Does 10 damage plus 10 more ...")
 THEIR_ACTIVE = ("your opponent's Active Pokémon", "your opponent’s Active Pokémon", "the Defending Pokémon")
-PER_OWN_COUNTER = re.compile(r"(?:This attack does|Does)(?: \d+ damage plus)? (\d+) more damage for each damage counter on "
+PER_OWN_COUNTER = re.compile(r"(?:This attack does|Does)(?: \d+ damage plus)? (\d+) (?:(more|less) )?damage for each damage counter on "
                              r"(this Pokémon|your opponent['’]s Active Pokémon|the Defending Pokémon|[A-Z][\w'’. -]*?)\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
 # "If this Pokémon evolved from Wattrel during this turn, this attack does 90 more damage." (Raid, Kilowattrel me06-041, ptcg#75;
@@ -464,7 +466,7 @@ PLAYED = [re.compile(x) for x in (
     r"Flip (?:a coin|\d+ coins)\. If (?:heads|both of them are heads|all of them are heads), this attack does \d+ more damage\.")] \
     + [RETURN_SELF, DISCARD_STADIUM, PEEK_SHUFFLE, ATTACK_CHECK, DAMAGED_BENCH, NO_REPEAT, DAMAGE_GUARD, SELF_MILL, COPY_ATTACK, BENCH_ENERGY, OWN_BENCH_DAMAGE, OWN_STADIUM, EXTRA_SNIPE, SHARED_ATTACH, KO_GUARD, OPTIONAL_LOCK,
        OPPONENT_TYPE, COLORFUL_CATCH, RECOVER_DUSKULL, NEXT_ATTACK_BOOST,
-       TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
+       TARGET_DAMAGE, IGNORE_TYPES, ACTIVE_ENERGY, MILL, MOVE_ENERGY, VICTORY, BENCH_PAIR, CURSED_WORDS, BECKON, BASIC_GUARD, RETALIATE, CURSED_EDGE, CHARM, JAMMER, TIERS, LOCK, DISCARD, TO_HAND, PRIZE_IF, NOT_EX_IF, NOT_CONFUSED_IF,
                                                             SELF_DAMAGE, HEAL_SELF, HEAL_OTHERS, GUARD, PROTECT, DRAW, PILFER, KNOCK_OFF, HAND_DOWN_TO, BENCH_SEARCH, DISCARD_ATTACH, SNIPE, BENCH_COUNTERS, STRIKE_DOWN, PER_OWN_COUNTER,
                                                             IF_DAMAGED, IF_EVOLVED, IF_ACTIVE_IS, IF_ENERGY_IN_PLAY, PER_ENERGY_ALL, INFLICT, STRONG_POISON, HAND_SEARCH, ATTACH_SEARCH, DECK_ATTACH, PER_THEIR_BENCH, PER_THEIR_RETREAT, NO_RETREAT_IF, REVEAL_HAND,
                                                             PER_HAND_CARD, PER_HAND_KIND, IF_HAND_ENERGY, IF_FEW_IN_HAND, PIN, NO_ATTACH, GUST_ATTACK,
@@ -1155,10 +1157,20 @@ class Match:
         if (m := NO_RETREAT_IF.search(text)) and d is not None and not self.retreat_cost(d):
             base += int(m.group(1))
         if m := PER_OWN_COUNTER.search(text):
-            own = m.group(2) == "this Pokémon" or self.name(a).endswith(m.group(2))     # "Dodrio" on Dark Dodrio
-            whose = a if own else d if d is not None and m.group(2) in THEIR_ACTIVE else None
+            own = m[3] == "this Pokémon" or self.name(a).endswith(m[3])
+            whose = a if own else d if m[3] in THEIR_ACTIVE else None
             if whose is not None:
-                base += int(m.group(1)) * (whose.marks // 10)
+                amount = int(m[1]) * (whose.marks // 10)
+                if m[2] == "less":
+                    base = max(0, base - amount)
+                else:
+                    base = base + amount if m[2] else amount
+        if m := BENCH_PAIR.search(text):
+            names = [self.name(pk) for pk in self.t.zone(a.owner, "bench")]
+            if m[1] in names:
+                names.remove(m[1])
+                if m[2] in names:
+                    base += int(m[3])
         if (m := RETALIATE.search(text)) and self.last_attack_ko.get(a.owner) == self.t.turn - 1:
             base += int(m.group(1))
         if (m := IF_DAMAGED.search(text)) and d.marks:
@@ -1840,8 +1852,10 @@ class Match:
             worth += 50
         if m := SHARED_ATTACH.search(text):
             worth += 20 * min(int(m[1]), len(self.basic_energy_in_hand(p)))
-        if CURSED_EDGE.search(text):
-            worth += 25 * len(self.special_energy_targets(a))
+        if (m := VICTORY.search(text)) and len(t.zone(p, "prizes")) == int(m[1]):
+            return 10000
+        if m := CURSED_EDGE.search(text):
+            worth += 25 * len(self.attachment_targets(a, m))
         if (m := CHARM.search(text)) and not self.shielded(d, a):
             worth += min(int(m.group(1)), self.ready_damage(d))
         if m := BENCH_SEARCH.search(text):
@@ -2071,11 +2085,12 @@ class Match:
         charm = attacker.state.get("charm")
         return charm[1] if charm and charm[0] == self.t.turn and CHARMED in attacker.tags else 0
 
-    def special_energy_targets(self, a):
+    def attachment_targets(self, a, match):
         side = 1 - a.owner
         return [(pk, e) for pk in self.t.zone(side, "active") + self.t.zone(side, "bench")
                 if not self.shielded(pk, a) for e in pk.attached
-                if self.raw(e).get("category") == "Energy" and not is_basic_energy(self.raw(e))]
+                if (self.raw(e).get("category") == "Energy" and not is_basic_energy(self.raw(e)))
+                or (match[1] and self.raw(e).get("trainerType") == "Tool")]
 
     def self_mill_worth(self, p, count):
         """Only discard voluntarily when an attack can use the discard pile and the next draw is safe."""
@@ -2244,11 +2259,14 @@ class Match:
             d.state["charm"] = (t.turn + 1, int(m.group(1)))
             with t.step(f"{self.name(d)}'s attacks do {m.group(1)} less damage next turn.", a.owner):
                 t.tag(d, [c for c in d.tags if c != CHARMED] + [CHARMED])
-        if CURSED_EDGE.search(text):
-            targets = self.special_energy_targets(a)
-            for pk, energy in targets:
-                with t.step(f"{t.names[a.owner]} discards {self.name(energy)} from {self.name(pk)}.", a.owner):
-                    t.move(energy, "discard")
+        if (m := VICTORY.search(text)) and len(t.zone(a.owner, "prizes")) == int(m[1]):
+            t.end(a.owner, f"{t.names[a.owner]} wins with {atk['name']}.")
+            return True
+        if m := CURSED_EDGE.search(text):
+            targets = self.attachment_targets(a, m)
+            for pk, card in targets:
+                with t.step(f"{t.names[a.owner]} discards {self.name(card)} from {self.name(pk)}.", a.owner):
+                    t.move(card, "discard")
             for pk in list(t.zone(d.owner, "bench")):
                 if any(x is pk for x, _ in targets) and pk.marks >= self.hp(pk) and self.knock_out(a.owner, pk):
                     return True
