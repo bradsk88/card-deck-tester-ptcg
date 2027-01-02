@@ -279,13 +279,26 @@ def do_need_energy(mt, p, m, card):
     """'if this Pokémon has any {D} Energy attached' (an Ability's condition): checked before (CAN), nothing to do."""
 
 
-def mover_plan(mt, p, m):
+TRAINER_SHIELD = re.compile(r"Whenever your opponent plays (an Item or Supporter|a Supporter|an Item) card from their hand, "
+                            r"prevent all effects of that card done to this Pokémon\.")
+
+
+def affected(mt, card, pieces):
+    """Opponent Pokémon open to this card's effects. Abilities bypass Item and Supporter immunity."""
+    kind = mt.raw(card).get("trainerType") if card else None
+    if kind not in ("Item", "Supporter"):
+        return list(pieces)
+    return [x for x in pieces if not any((m := TRAINER_SHIELD.fullmatch((ab.get("effect") or "").strip()))
+                                         and kind in m[1] for ab in mt.raw(x).get("abilities") or [])]
+
+
+def mover_plan(mt, p, m, card=None):
     """(from, how many, onto) for moving damage counters from 1 of `p`'s Pokémon to 1 of the other side's (Adrena-Brain):
     the most it can from the most damaged (their Active, if it ties), onto one it Knocks Out (most Prizes), else their Active."""
     from .battle import prize_value
     t = mt.t
     mine = [y for y in t.zone(p, "active") + t.zone(p, "bench") if y.marks > 0]
-    theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+    theirs = affected(mt, card, t.zone(1 - p, "active") + t.zone(1 - p, "bench"))
     if not mine or not theirs:
         return None
     src = max(mine, key=lambda y: (y.marks, y.zone == "active"))
@@ -294,11 +307,11 @@ def mover_plan(mt, p, m):
     return src, k, max(kos, key=lambda y: prize_value(mt.raw(y))) if kos else theirs[0]
 
 
-def their_mover_plan(mt, p, m):
+def their_mover_plan(mt, p, m, card=None):
     """(from, how many, onto) for moving damage counters from 1 of the other side's Pokémon to another of theirs (Painful
     Spoons): onto one it Knocks Out (most Prizes), else from their Bench onto their Active; None if nothing to move."""
     from .battle import prize_value
-    theirs = mt.t.zone(1 - p, "active") + mt.t.zone(1 - p, "bench")
+    theirs = affected(mt, card, mt.t.zone(1 - p, "active") + mt.t.zone(1 - p, "bench"))
     best = None
     for src in (y for y in theirs if y.marks > 0):
         k = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
@@ -312,7 +325,7 @@ def their_mover_plan(mt, p, m):
 
 
 def their_mover_worth(mt, p, m, card):
-    pl = their_mover_plan(mt, p, m)
+    pl = their_mover_plan(mt, p, m, card)
     return pl[3] if pl and pl[3] > 0 else None
 
 
@@ -328,11 +341,11 @@ def ask_counter_count(mt, p, src, most):
     return int(c.split(":")[1])
 
 
-def pick_their_move(mt, p, m, src):
+def pick_their_move(mt, p, m, src, card=None):
     """(from, how many, onto) a person picks for moving damage counters between the other side's Pokémon; `src` the AI's
     from, offered first."""
     t = mt.t
-    theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+    theirs = affected(mt, card, t.zone(1 - p, "active") + t.zone(1 - p, "bench"))
     src = pick_in_play(mt, p, [y for y in theirs if y.marks >= (10 if m.group(1) else 10 * int(m.group(2)))],
                        "Choose your opponent's Pokémon to move damage counters from", "Move from", src)
     most = min(int(m.group(2)), src.marks // 10) if m.group(1) else int(m.group(2))
@@ -346,9 +359,9 @@ def pick_their_move(mt, p, m, src):
 
 def do_their_mover(mt, p, m, card):
     t = mt.t
-    src, k, dst, _ = their_mover_plan(mt, p, m)
+    src, k, dst, _ = their_mover_plan(mt, p, m, card)
     if p in t.humans:
-        src, k, dst = pick_their_move(mt, p, m, src)
+        src, k, dst = pick_their_move(mt, p, m, src, card)
     with t.step(f"{t.names[p]} moves {mt.plural(k, 'damage counter')} from {mt.name(src)} to {mt.name(dst)}.", p):
         t.mark(src, src.marks - 10 * k)
         t.mark(dst, dst.marks + 10 * k, source=src)
@@ -358,7 +371,7 @@ def do_their_mover(mt, p, m, card):
 
 def mover_worth(mt, p, m, card):
     from .battle import prize_value
-    pl = mover_plan(mt, p, m)
+    pl = mover_plan(mt, p, m, card)
     if not pl:
         return None
     src, k, dst = pl
@@ -367,13 +380,13 @@ def mover_worth(mt, p, m, card):
 
 def do_mover(mt, p, m, card):
     t = mt.t
-    src, k, dst = mover_plan(mt, p, m)
+    src, k, dst = mover_plan(mt, p, m, card)
     if p in t.humans:
         mine = [y for y in t.zone(p, "active") + t.zone(p, "bench") if y.marks > 0]
         src = pick_in_play(mt, p, mine, "Choose your Pokémon to move damage counters from", "Move from", src)
         most = min(int(m.group(1)), src.marks // 10)
         k = ask_counter_count(mt, p, src, most) if most > 1 else most
-        theirs = t.zone(1 - p, "active") + t.zone(1 - p, "bench")
+        theirs = affected(mt, card, t.zone(1 - p, "active") + t.zone(1 - p, "bench"))
         c = t.choose(p, f"Choose your opponent's Pokémon to put {mt.plural(k, 'damage counter')} on",
                      [onto_option(mt, y) for y in theirs])
         dst = t.pieces[int(c.split(":")[1])]
@@ -384,10 +397,10 @@ def do_mover(mt, p, m, card):
         mt.knock_out(p, dst)
 
 
-def counter_targets(mt, p, m):
+def counter_targets(mt, p, m, card=None):
     """The other side's Pokémon 'put N damage counters on 1 to 3 of your opponent's (Benched) Pokémon' may pick from."""
     o = 1 - p
-    return list(mt.t.zone(o, "bench") if m.group(3) else mt.t.zone(o, "active") + mt.t.zone(o, "bench"))
+    return affected(mt, card, mt.t.zone(o, "bench") if m.group(3) else mt.t.zone(o, "active") + mt.t.zone(o, "bench"))
 
 
 def counters_knock_out(mt, y, per):
@@ -412,9 +425,9 @@ def knock_out_marked(mt, p, picks):
     return any(y.zone in ("active", "bench") and y.marks >= mt.hp(y) and mt.knock_out(p, y) for y in picks)
 
 
-def counter_picks(mt, p, m):
+def counter_picks(mt, p, m, card=None):
     """The AI's targets for 'put N damage counters on 1 to 3 of your opponent's (Benched) Pokémon'."""
-    return rank_counter_targets(mt, counter_targets(mt, p, m), num(m.group(1)))[:int(m.group(2))]
+    return rank_counter_targets(mt, counter_targets(mt, p, m, card), num(m.group(1)))[:int(m.group(2))]
 
 
 def ask_counter_targets(mt, p, pool, per, many):
@@ -430,7 +443,7 @@ def ask_counter_targets(mt, p, pool, per, many):
 
 def counters_on_worth(mt, p, m, card):
     from .battle import prize_value
-    picks = counter_picks(mt, p, m)
+    picks = counter_picks(mt, p, m, card)
     if not picks:
         return None
     per = num(m.group(1))
@@ -443,9 +456,9 @@ def do_counters_on(mt, p, m, card):
     Out gives `p` Prize cards."""
     t, per = mt.t, num(m.group(1))
     if p in t.humans:
-        picks = ask_counter_targets(mt, p, counter_targets(mt, p, m), per, int(m.group(2)))
+        picks = ask_counter_targets(mt, p, counter_targets(mt, p, m, card), per, int(m.group(2)))
     else:
-        picks = counter_picks(mt, p, m)
+        picks = counter_picks(mt, p, m, card)
     with t.step(f"{t.names[p]} puts {mt.plural(per, 'damage counter')} on {', '.join(mt.name(y) for y in picks)}.", p):
         for y in picks:
             t.mark(y, y.marks + 10 * per, source=card)
@@ -640,7 +653,7 @@ def hand_energy(mt, p, m, card):
     """The Energy cards in `p`'s hand an "attach ... from your hand to this Pokémon" Ability may attach (Battle-Hardened,
     Bloodmoon Ursaluna sv06.5-025: group 2 "Basic ", group 3 the type)."""
     return [x for x in mt.t.zone(p, "hand") if x is not card and mt.raw(x).get("category") == "Energy"
-            and (not m.group(2) or is_basic_energy(mt.raw(x))) and m.group(3) in energy_provides(mt.raw(x))]
+            and not mt.ace_block(p, x) and (not m.group(2) or is_basic_energy(mt.raw(x))) and m.group(3) in energy_provides(mt.raw(x))]
 
 
 def hand_attach_worth(mt, p, m, card):
@@ -696,7 +709,7 @@ def hand_attach_to_options(mt, p, m):
     t = mt.t
     tests = [kind_test(mt, k) for k in hand_attach_to_kinds(m)]
     onto = pokemon_test(mt, m.group("who"))
-    cards = [x for x in t.zone(p, "hand") if any(f(x) for f in tests)]
+    cards = [x for x in t.zone(p, "hand") if any(f(x) for f in tests) and not mt.ace_block(p, x)]
     targets = [x for x in (t.zone(p, "bench") if m.group("bench") else t.zone(p, "active") + t.zone(p, "bench")) if onto(x)]
     return cards, targets
 
@@ -879,7 +892,14 @@ def do_switch(mt, p, m, card):
         t.swap(a, b)
 
 
-def gust_target(mt, p):
+def switch_targets(mt, p, card):
+    side = 1 - p
+    if not affected(mt, card, mt.t.zone(side, "active")):
+        return []
+    return affected(mt, card, mt.t.zone(side, "bench"))
+
+
+def gust_target(mt, p, card=None):
     """The opponent's Benched Pokémon the Active Pokémon can Knock Out (most Prize cards first), if the current
     Active Pokémon can't be."""
     t, o = mt.t, 1 - p
@@ -888,14 +908,14 @@ def gust_target(mt, p):
     a = t.zone(p, "active")[0]
     if mt.knocks_out(a, t.zone(o, "active")[0]):
         return None
-    targets = [x for x in t.zone(o, "bench") if mt.knocks_out(a, x)]
+    targets = [x for x in switch_targets(mt, p, card) if mt.knocks_out(a, x)]
     from .battle import prize_value
     return max(targets, key=lambda x: prize_value(mt.raw(x)), default=None)
 
 
 def gust_worth(mt, p, m, card):
     from .battle import prize_value
-    x = gust_target(mt, p)
+    x = gust_target(mt, p, card)
     return 3.0 * prize_value(mt.raw(x)) if x else None
 
 
@@ -935,29 +955,33 @@ def do_opp_energy(mt, p, m, card):
 
 
 def gust_can(mt, p, m, card):
-    return bool(mt.t.zone(1 - p, "active") and mt.t.zone(1 - p, "bench"))
+    return bool(switch_targets(mt, p, card))
 
 
 def do_gust(mt, p, m, card):
     t, o = mt.t, 1 - p
-    x = pick_in_play(mt, p, t.zone(o, "bench"), f"Choose the Pokémon to bring into {t.names[o]}'s Active Spot", "Bring in",
-                     None if p in t.humans else gust_target(mt, p))
+    targets = switch_targets(mt, p, card)
+    if not targets:
+        return
+    x = pick_in_play(mt, p, targets, f"Choose the Pokémon to bring into {t.names[o]}'s Active Spot", "Bring in",
+                     None if p in t.humans else gust_target(mt, p, card))
     with t.step(f"{t.names[p]} brings {mt.name(x)} into {t.names[o]}'s Active Spot.", p):
         t.swap(t.zone(o, "active")[0], x)
 
 
 def do_switch_out(mt, p, m, card):
     t, o = mt.t, 1 - p
-    if not t.zone(o, "bench") or not t.zone(o, "active"):
+    targets = switch_targets(mt, p, card)
+    if not targets:
         return
-    b = pick_in_play(mt, o, t.zone(o, "bench"), "Choose your new Active Pokémon", "Make Active",     # the opponent picks: you, when it's you
-                     None if o in t.humans else switch_pick(mt, o))
+    best = max(targets, key=lambda x: (mt.ready_damage(x), mt.hp(x) - x.marks))
+    b = pick_in_play(mt, o, targets, "Choose your new Active Pokémon", "Make Active", best)
     with t.step(f"{t.names[o]} switches {mt.name(t.zone(o, 'active')[0])} out for {mt.name(b)}.", o):
         t.swap(t.zone(o, "active")[0], b)
 
 
 def escape_rope_can(mt, p, m, card):
-    return any(mt.t.zone(q, "active") and mt.t.zone(q, "bench") for q in (p, 1 - p))
+    return bool(mt.t.zone(p, "active") and mt.t.zone(p, "bench") or switch_targets(mt, p, card))
 
 
 def do_escape_rope(mt, p, m, card):
@@ -1312,6 +1336,9 @@ EFFECTS = [  # (pattern, worth, do, played just before attacking)
      r"(?: If you have fewer than \d+ basic Energy cards there, take all of them\.)?", trade_worth, do_trade, False),    # Energy Retrieval (base1-81)
     (r"Put (a|\d+|up to \d+) (Pokémon or a )?[Bb]asic Energy cards? from your discard pile into your hand\."
      r"(?: \(You can't choose a card you discarded with the effect of this card\.\))?", retrieve_worth, do_retrieve, False),
+    (r"Discard the top (?:(?P<count>\d+) )?cards? of your deck\.",
+     lambda mt, p, m, c: mt.self_mill_worth(p, int(m["count"] or 1)),
+     lambda mt, p, m, c: mt.mill(p, m, mt.name(c)), False),
     (r"Discard your hand and draw (\d+) cards\.",
      lambda mt, p, m, c: less(draw_worth(mt, p, int(m.group(1)), 0), sum(need(mt, p, x) for x in mt.t.zone(p, "hand") if x is not c) / 4),
      do_discard_hand_draw, False),
@@ -1375,6 +1402,9 @@ TOOLS = [  # (pattern, kind, ...): HP, damage or protection a Tool gives the Pok
                 r"(?P<immune>, recovers from all Special Conditions, and can't be affected by any Special Conditions)?\."), "hp"),
     (re.compile(r"The Pokémon this card is attached to can't be affected by any Special Conditions\."
                 r"(?: \(Remove any Special Conditions affecting that Pokémon\.\))?"), "immune"),     # Sparkling Robe
+    (re.compile(r"Attacks used by the (?P<owner>[A-Z][\w-]*['’]s) Pokémon this card is attached to cost (?P<cost>(?:\{C\})+) "
+                r"less and do (?P<bonus>\d+) more damage to your opponent['’]s Active Pokémon "
+                r"\(before applying Weakness and Resistance\)\."), "choice band"),
     (re.compile(r"Attacks used by the Poisoned Pokémon this card is attached to do (\d+) more damage to your opponent['’]s "
                 r"Active Pokémon \(before applying Weakness and Resistance\)\."), "poison damage"),
     (re.compile(r"If the (?:Fire|\{R\}) Pokémon this card is attached to is in the Active Spot and is damaged by an opponent['’]s "
@@ -1587,9 +1617,9 @@ def worth(mt, p, card, pl=None):
 CHOSEN_FOR_YOU = {}
 
 # What lets a person play a piece when the AI's worth (which also says when it's worth playing) would grey it: the rule
-CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: any(y.marks > 0 for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")),
-       do_their_mover: lambda mt, p, m, card: their_mover_plan(mt, p, m) is not None,
-       do_counters_on: lambda mt, p, m, card: bool(counter_targets(mt, p, m)),
+CAN = {do_need_energy: lambda mt, p, m, card: has_energy(mt, card, m.group(1)), do_mover: lambda mt, p, m, card: mover_plan(mt, p, m, card) is not None,
+       do_their_mover: lambda mt, p, m, card: their_mover_plan(mt, p, m, card) is not None,
+       do_counters_on: lambda mt, p, m, card: bool(counter_targets(mt, p, m, card)),
        do_ability_cost: lambda mt, p, m, card: len(ability_cost_cards(mt, p, m, card)) >= ability_cost_n(m),
        do_until: lambda mt, p, m, card: until_n(mt, p, m) > 0, do_switch: switch_can,
        do_escape_rope: escape_rope_can,
@@ -1619,6 +1649,8 @@ def why_not(mt, p, card, pl=None):
     """Why a person may not play this Item or Supporter (or use an Ability: its plan `pl`) now (the rule's check where
     CAN has one, else `worth`'s: "Can't be played now"), or None if they may."""
     for (_, w, do, _), m in (pl or plan(mt.raw(card))) or [(None, None)]:
+        if do in (do_gust, do_flip_gust) and mt.t.zone(1 - p, "bench") and not gust_can(mt, p, m, card):
+            return "The opposing Pokémon are protected from this switch"
         if w is None:
             return "Can't be played now"
         if do in CAN:
@@ -1709,6 +1741,14 @@ def tool_immune(mt, piece):
                for kind, m in tool_effects(mt, piece))
 
 
+def band_fits(mt, piece, match):
+    return mt.name(piece).replace("’", "'").startswith(match["owner"].replace("’", "'") + " ")
+
+
+def choice_bands(mt, piece):
+    return [m for kind, m in tool_effects(mt, piece) if kind == "choice band" and band_fits(mt, piece, m)]
+
+
 def tool_damage(mt, attacker, defender):
     """More damage from the attacker's Tools and its player's Supporters this turn (BOOST)."""
     ex = re.search(r"\bex$", mt.name(defender))
@@ -1716,6 +1756,7 @@ def tool_damage(mt, attacker, defender):
     return (sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker) if kind == "ex damage" and ex)
             + sum(int(m.group(1)) for kind, m in tool_effects(mt, attacker)
                   if kind == "poison damage" and "Poisoned" in attacker.tags and defender.zone == "active")
+            + sum(int(m["bonus"]) for m in choice_bands(mt, attacker) if defender.zone == "active")
             + sum(int(m.group(2)) for _, m in turn if boost_holds(mt, m, attacker, defender)))
 
 
