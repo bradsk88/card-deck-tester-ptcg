@@ -3430,46 +3430,66 @@ def damage(mt, a, d):
 
 
 def test_raid_does_more_damage_only_in_the_turn_it_evolved_from_the_named_pokemon():
-    """ptcg#75: Raid (Kilowattrel me06-041) and "If this Pokémon evolved during this turn" (Beginning Bolt)."""
+    """ptcg#75: Raid (Kilowattrel me06-041)."""
     wattrel = mon("Wattrel", 60)
     raid = "If this Pokémon evolved from Wattrel during this turn, this attack does 90 more damage."
+    for text, expected in ((raid, 120),
+                           (raid.replace("Wattrel", "Shinx"), 30)):   # evolved, but not from the Pokémon it names
+        t, mt, a, d = evolved_face_off(mon("Kilowattrel", 110, "Stage1", "Wattrel", [("Raid", ["Colorless"], "30", text)]),
+                                       wattrel, mon("Big", 300))
+        assert effect_played(mt.attacks(a)[0]) and damage(mt, a, d) == expected, text
     kilowattrel = mon("Kilowattrel", 110, "Stage1", "Wattrel", [("Raid", ["Colorless"], "30", raid)])
     t, mt, a, d = evolved_face_off(kilowattrel, wattrel, mon("Big", 300))
-    assert effect_played(mt.attacks(a)[0]) and damage(mt, a, d) == 120
     mt.strike(0, mt.attacks(a)[0])
     assert d.marks == 120
     t.turn += 2                                          # its next turn: no longer evolved this turn
     assert damage(mt, a, d) == 30
 
-    other = mon("Kilowattrel", 110, "Stage1", "Wattrel", [("Raid", ["Colorless"], "30", raid.replace("Wattrel", "Shinx"))])
-    t, mt, a, d = evolved_face_off(other, wattrel, mon("Big", 300))
-    assert damage(mt, a, d) == 30                      # evolved, but not from the Pokémon it names
 
-    bolt = "If this Pokémon evolved during this turn, this attack does 80 more damage."
-    t, mt, a, d = evolved_face_off(mon("Jolteon", 110, "Stage1", "Eevee", [("Beginning Bolt", ["Colorless"], "20", bolt)]),
-                                   mon("Eevee", 60), mon("Big", 300))
+def test_beginning_bolt_does_more_damage_only_when_it_evolved_this_turn():
+    """ptcg#75: "If this Pokémon evolved during this turn, this attack does 80 more damage." (Beginning Bolt, Jolteon)."""
+    bolt = [("Beginning Bolt", ["Colorless"], "20", "If this Pokémon evolved during this turn, this attack does 80 more damage.")]
+    t, mt, a, d = evolved_face_off(mon("Jolteon", 110, "Stage1", "Eevee", bolt), mon("Eevee", 60), mon("Big", 300))
     assert damage(mt, a, d) == 100
-    t, mt, a, d = face_off(mon("Jolteon", 110, attacks=[("Beginning Bolt", ["Colorless"], "20", bolt)]), mon("Big", 300))
+    t, mt, a, d = face_off(mon("Jolteon", 110, attacks=bolt), mon("Big", 300))
     a.state["in"] = t.turn                               # put down this turn, not evolved
     assert damage(mt, a, d) == 20
 
 
-def test_paralyzed_or_nothing_in_the_turn_it_evolved():
-    """Sudden Grip (Cloyster) paralyzes only in the turn it evolved from Shellder; Overspin (Donphan) does nothing then."""
+def test_sudden_grip_paralyzes_only_in_the_turn_it_evolved_from_shellder():
+    """ptcg#75: Sudden Grip (Cloyster xy9-24), and the older "If Pikachu evolved from Pichu ..." (Numb, Pikachu pop9-15)."""
     grip = "If this Pokémon evolved from Shellder during this turn, your opponent's Active Pokémon is now Paralyzed."
     cloyster = mon("Cloyster", 120, "Stage1", "Shellder", [("Sudden Grip", ["Colorless"], "30", grip)])
     t, mt, a, d = evolved_face_off(cloyster, mon("Shellder", 60), mon("Big", 300))
     assert effect_played(mt.attacks(a)[0])
-    mt.strike(0, mt.attacks(a)[0])
-    assert mt.stuck(d) == "Paralyzed"
-    t, mt, a, d = evolved_face_off(cloyster, mon("Shellder", 60), mon("Big", 300))
-    t.turn += 2
+    worth_evolved = mt.attack_worth(a, d, mt.attacks(a)[0])
+    t.turn += 2                                          # its next turn: no longer evolved this turn
+    assert mt.attack_worth(a, d, mt.attacks(a)[0]) < worth_evolved
     mt.strike(0, mt.attacks(a)[0])
     assert mt.stuck(d) is None and d.marks == 30
 
-    overspin = "If this Pokémon evolved during this turn, this attack does nothing."
-    donphan = mon("Donphan", 140, "Stage1", "Phanpy", [("Overspin", ["Colorless"], "120", overspin)])
-    t, mt, a, d = evolved_face_off(donphan, mon("Phanpy", 70), mon("Big", 300))
+    t, mt, a, d = evolved_face_off(cloyster, mon("Shellder", 60), mon("Big", 300))
+    mt.strike(0, mt.attacks(a)[0])
+    assert mt.stuck(d) == "Paralyzed"
+    t, mt, a, d = evolved_face_off(cloyster, mon("Shelgon", 60), mon("Big", 300))
+    mt.strike(0, mt.attacks(a)[0])
+    assert mt.stuck(d) is None                           # evolved, but not from the Pokémon it names
+
+    numb = "If Pikachu evolved from Pichu during this turn, the Defending Pokémon is now Paralyzed."
+    pikachu = mon("Pikachu", 60, "Stage1", "Pichu", [("Numb", ["Colorless"], "10", numb)])
+    t, mt, a, d = evolved_face_off(pikachu, mon("Pichu", 30), mon("Big", 300))
+    assert effect_played(mt.attacks(a)[0])
+    mt.strike(0, mt.attacks(a)[0])
+    assert mt.stuck(d) == "Paralyzed"
+
+
+def test_overspin_does_nothing_only_in_the_turn_it_evolved():
+    """ptcg#75: "If this Pokémon evolved during this turn, this attack does nothing." (Overspin, Donphan)."""
+    overspin = [("Overspin", ["Colorless"], "120", "If this Pokémon evolved during this turn, this attack does nothing.")]
+    t, mt, a, d = evolved_face_off(mon("Donphan", 140, "Stage1", "Phanpy", overspin), mon("Phanpy", 70), mon("Big", 300))
     assert effect_played(mt.attacks(a)[0]) and mt.does_nothing(a, mt.attacks(a)[0]) == "it evolved this turn"
-    t.turn += 2
+    t.turn += 2                                          # its next turn: no longer evolved this turn
     assert mt.does_nothing(a, mt.attacks(a)[0]) is None and mt.ready_damage(a) == 120
+    t, mt, a, d = face_off(mon("Donphan", 140, attacks=overspin), mon("Big", 300))
+    a.state["in"] = t.turn                               # put down this turn, not evolved
+    assert mt.does_nothing(a, mt.attacks(a)[0]) is None

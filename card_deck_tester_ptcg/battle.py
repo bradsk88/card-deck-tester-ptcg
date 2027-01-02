@@ -192,9 +192,9 @@ PER_OWN_COUNTER = re.compile(r"(?:This attack does|Does)(?: \d+ damage plus)? (\
                              r"(this Pokémon|your opponent['’]s Active Pokémon|the Defending Pokémon|[A-Z][\w'’. -]*?)\.")
 IF_DAMAGED = re.compile(r"If your opponent's Active Pokémon already has any damage counters on it, this attack does (\d+) more damage\.")
 # "If this Pokémon evolved from Wattrel during this turn, this attack does 90 more damage." (Raid, Kilowattrel me06-041, ptcg#75;
-# Strike It Rich, Assaulting Kick: 17 attacks) and "If this Pokémon evolved during this turn, ..." (Beginning Bolt, 4): group
-# "source" the Pokémon it must have evolved from (None: any), "more" how much more
-IF_EVOLVED = re.compile(r"If this Pokémon evolved (?:from (?P<source>[A-Z][\w'’. -]*?) )?during this turn, this attack does "
+# Strike It Rich, Assaulting Kick: 17 attacks) and "If this Pokémon evolved during this turn, ..." (Beginning Bolt, Jolteon:
+# 4 attacks): group "evolved_from" the Pokémon it must have evolved from (None: any), "more" how much more
+IF_EVOLVED = re.compile(r"If this Pokémon evolved (?:from (?P<evolved_from>[A-Z][\w'’. -]*?) )?during this turn, this attack does "
                         r"(?P<more>\d+) more damage\.")
 # "If your opponent's Active Pokémon is an Evolution Pokémon, this attack does 50 more damage." (Cross-Cut): a kind the card
 # says (stage, ex/V/EX/GX/VMAX by name, a type), or two with "or"; group 1 the kind, group 2 how much more (see Match.active_is)
@@ -208,9 +208,11 @@ NO_ENERGY = "No Energy"                             # tag on a Pokémon no Energ
 _COND = "(Asleep|Burned|Confused|Paralyzed|Poisoned)"
 # "Your opponent's Active Pokémon is now Poisoned." (Poison Sting, Spinarak me06-058) and the older "(The) Defending Pokémon
 # is now ..." (Base Set's has no "The": Weedle base1-69, ptcg#42), "This Pokémon is now Asleep.", after a heads or not, one to three of them;
-# or only once the attacker evolved this turn from the Pokémon in group "evolved" (Sudden Grip, Cloyster; Numb, Pikachu)
+# some only if the attacker evolved this turn from the Pokémon in group "evolved_from" (None: no such condition) (Sudden Grip,
+# Cloyster; Numb, Pikachu); the last three groups the conditions (None past the first), read as m.groups()[-3:]
 INFLICT = re.compile(r"(?:^|(?<=\. ))(?:Flip a coin\. )?(?P<flip>If heads, )?"
-                     r"(?:If (?:this Pokémon|[A-Z][\w'’. -]*?) evolved from (?P<evolved>[A-Z][\w'’. -]*?) during this turn, )?(?P<who>(?:[Tt]he )?Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
+                     r"(?:If (?:this Pokémon|[A-Z][\w'’. -]*?) evolved from (?P<evolved_from>[A-Z][\w'’. -]*?) during this turn, )?"
+                     r"(?P<who>(?:[Tt]he )?Defending Pokémon|[Tt]he new Active Pokémon|[Yy]our opponent['’]s Active "
                      rf"Pokémon|[Tt]his Pokémon) is now {_COND}(?:(?:,| and)(?: is now)? {_COND})?(?:,? and(?: is now)? {_COND})?\.")
 # A stronger Poison, after the sentence that inflicts it (Tormenting Poison, Ariados me06-059; Poison Fang, Toxic, Triple Poison):
 # N damage counters at each Pokémon Checkup instead of 1; groups 1, 2, 4 the counters, 3 the damage (N0)
@@ -898,7 +900,7 @@ class Match:
                 base += int(m.group(1)) * (whose.marks // 10)
         if (m := IF_DAMAGED.search(text)) and d.marks:
             base += int(m.group(1))
-        if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("source")):
+        if (m := IF_EVOLVED.search(text)) and self.evolved_this_turn(a, m.group("evolved_from")):
             base += int(m.group("more"))
         if (m := IF_ACTIVE_IS.search(text)) and self.active_is(d, m.group(1)):
             base += int(m.group(2))
@@ -1299,11 +1301,16 @@ class Match:
                 return True
         return False
 
-    def evolved_this_turn(self, piece, source):
-        """Whether `piece` evolved during this turn (a card under it, put down this turn), from a Pokémon named `source`
-        unless it is None."""
+    def evolved_this_turn(self, piece, evolved_from):
+        """Whether `piece` evolved during this turn (a card under it, put down this turn), from a Pokémon named
+        `evolved_from` unless it is None."""
         return (bool(piece.under) and piece.state.get("in", 0) == self.t.turn
-                and (source is None or self.name(piece.under[-1]) == source))
+                and (evolved_from is None or self.name(piece.under[-1]) == evolved_from))
+
+    def evolved_as_needed(self, attacker, m):
+        """Whether `attacker` meets the "evolved from X during this turn" condition of an INFLICT match `m` (met when
+        it has none)."""
+        return not m.group("evolved_from") or self.evolved_this_turn(attacker, m.group("evolved_from"))
 
     def evolve(self, p):
         t = self.t
@@ -1445,7 +1452,7 @@ class Match:
             if trainers.tool_immune(self, onto):
                 continue
             sign = -1 if onto is a else 1
-            if m.group("evolved") and not self.evolved_this_turn(a, m.group("evolved")):
+            if not self.evolved_as_needed(a, m):
                 continue
             for c in filter(None, m.groups()[-3:]):
                 worth += (sign * {"Poisoned": 10 * poison_counters(text), "Burned": 15, "Asleep": 15, "Paralyzed": 25, "Confused": 10}[c]
@@ -1565,7 +1572,7 @@ class Match:
         for m in INFLICT.finditer(text):
             onto = a if m.group("who").lower().startswith("this") else d
             if onto.zone != "active" or (onto is d and self.shielded(d)) or (m.group("flip") and not won(m)) \
-                    or (m.group("evolved") and not self.evolved_this_turn(a, m.group("evolved"))):
+                    or not self.evolved_as_needed(a, m):
                 continue
             if trainers.tool_immune(self, onto):
                 with t.step(f"{self.name(onto)} can't be affected by Special Conditions.", a.owner):
