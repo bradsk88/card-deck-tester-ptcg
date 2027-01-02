@@ -551,6 +551,7 @@ class Match:
         self.supporter_turn = None
         self.stadium_turn = {}      # player: the turn they last played a Stadium (one a turn)
         self.topdeck_turn = {}      # player: the turn they last used a Stadium's put-a-card-back (once a turn)
+        self.knocked_out_on = {}    # player: the turns any of their Pokémon were Knocked Out ("during your opponent's last turn")
         self.stadium_use = {}       # player: the turn they last used the Stadium in play (trainers.stadium_plan; once a turn)
         self.fuzz = FUZZ
 
@@ -1250,6 +1251,7 @@ class Match:
                 continue
             with t.step(f"{self.name(x)} uses {ab.get('name')}.", p):
                 pass
+            trainers.note_ability(self, p, ab.get("name"))
             for (_, _, do, _), m in got[1]:
                 do(self, p, m, x)
             if t.winner is not None:
@@ -1899,6 +1901,7 @@ class Match:
         was_active = d.zone == "active"
         with t.step(f"{self.name(d)} is Knocked Out.", o):
             t.move(d, "discard", spill=True)
+        self.knocked_out_on.setdefault(o, set()).add(t.turn)
         with t.step(f"{t.names[p]} takes {self.plural(prizes, 'Prize card')}.", p):
             t.draw(p, prizes, src="prizes", dst="hand")
         if not t.zone(p, "prizes"):

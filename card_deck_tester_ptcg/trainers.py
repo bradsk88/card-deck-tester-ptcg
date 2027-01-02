@@ -1189,6 +1189,17 @@ def played_this_turn(mt, p, m, card):
     return (p, m.group(1)) in getattr(mt, "played_now", {}).get(mt.t.turn, set())
 
 
+def lost_last_turn(mt, p, m, card):
+    """Whether any of `p`'s Pokémon were Knocked Out in the turn before this one (the opponent's)."""
+    return mt.t.turn - 1 in mt.knocked_out_on.get(p, set())
+
+
+def first_of_its_name(mt, p, m, card):
+    """Whether `p` has used no Ability named m.group(1) this turn ("You can't use more than 1 Flip the Script Ability
+    each turn": a second Fezandipiti ex can't draw again)."""
+    return (p, m.group(1)) not in getattr(mt, "abilities_now", {}).get(mt.t.turn, set())
+
+
 def have_in_play(mt, p, m, card):
     names = {mt.name(y) for y in mt.t.zone(p, "active") + mt.t.zone(p, "bench")}
     return all(n in names for n in m.group(1).split(" and "))
@@ -1202,6 +1213,11 @@ CONDS = [
     (r"You played (.+?) from your hand this turn\.", played_this_turn, lambda m: f"Only in a turn you played {m.group(1)} from your hand"),
     (r"You have ([A-Z][^,{]*?) in play\.", have_in_play, lambda m: f"Needs {m.group(1)} in play"),
     (r"A Stadium is in play\.", lambda mt, p, m, c: mt.stadium() is not None, lambda m: "Needs a Stadium in play"),
+    # Flip the Script (Fezandipiti ex sv06.5-038, ptcg#76), Dance of Tribute, Trump Card, Plus and Minus Charge
+    (r"Any of your Pokémon were Knocked Out during your opponent['’]s last turn\.", lost_last_turn,
+     lambda m: "Only in the turn after one of your Pokémon was Knocked Out"),
+    (r"You can['’]t use more than 1 (.+?) Ability each turn\.", first_of_its_name,
+     lambda m: f"You already used {m.group(1)} this turn"),
     (r"You have no cards in your hand\.", lambda mt, p, m, c: not [x for x in mt.t.zone(p, "hand") if x is not c],
      lambda m: "Only when you have no cards in your hand"),
     (r"(?:You can (?:use|play) this card only if y|Y)our opponent has (\d+) or fewer Prize cards remaining\.",     # Roxanne
@@ -1604,11 +1620,18 @@ def play(mt, p, card):
         do(mt, p, m, card)
 
 
+def note_ability(mt, p, name):
+    """`p` used an Ability named `name` this turn (for "You can't use more than 1 <name> Ability each turn")."""
+    mt.__dict__.setdefault("abilities_now", {}).setdefault(mt.t.turn, set()).add((p, name))
+
+
 def use_ability(mt, p, piece, i):
     """`piece` (in play) uses its `i`th Ability (see ability_plan)."""
     t = mt.t
-    with t.step(f"{mt.name(piece)} uses {(mt.raw(piece).get('abilities') or [])[i].get('name')}.", p):
+    name = (mt.raw(piece).get('abilities') or [])[i].get('name')
+    with t.step(f"{mt.name(piece)} uses {name}.", p):
         piece.state[f"ability{i}"] = t.turn
+    note_ability(mt, p, name)
     for (_, _, do, _), m in ability_plan(mt.raw(piece), i):
         do(mt, p, m, piece)
 

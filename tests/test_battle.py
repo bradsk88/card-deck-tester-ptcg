@@ -3493,3 +3493,30 @@ def test_overspin_does_nothing_only_in_the_turn_it_evolved():
     t, mt, a, d = face_off(mon("Donphan", 140, attacks=overspin), mon("Big", 300))
     a.state["in"] = t.turn                               # put down this turn, not evolved
     assert mt.does_nothing(a, mt.attacks(a)[0]) is None
+
+
+FEZANDIPITI = {**mon("Fezandipiti ex", 210, types=("Darkness",)), "id": "t-fez", "abilities": [{"type": "Ability", "name": "Flip the Script",
+               "effect": "Once during your turn, if any of your Pokémon were Knocked Out during your opponent's last turn, you may draw "
+                         "3 cards. You can't use more than 1 Flip the Script Ability each turn."}]}
+
+
+def test_flip_the_script_draws_3_in_the_turn_after_a_knock_out_once_for_all_of_them():
+    """ptcg#76: Flip the Script (Fezandipiti ex sv06.5-038): only in the turn after one of your Pokémon was Knocked Out,
+    and one Flip the Script a turn however many Fezandipiti ex are in play."""
+    t, mt, a, d = table_with(FEZANDIPITI, mon("Big", 300), deck=[FEZANDIPITI, EMBER] + [EMBER] * 8)
+    second, victim = t.zone(0, "deck")[:2]
+    t.move(second, "bench"); t.move(victim, "bench")
+    t.humans = {0}
+    off = lambda x: next(o for o in mt.turn_options(0, False, False) if o["id"] == f"ability:{x.uid}:0").get("off")
+    assert off(a) == "Only in the turn after one of your Pokémon was Knocked Out"
+    t.turn = 2                                   # the opponent's turn: a Benched Pokémon of A's is Knocked Out
+    mt.knock_out(1, victim)
+    t.turn = 3
+    assert off(a) is None
+    trainers.use_ability(mt, 0, a, 0)
+    assert len(t.zone(0, "hand")) == 3
+    assert off(second) == "You already used Flip the Script this turn"
+    mt.use_abilities(0)                          # nor does the AI use the second one
+    assert len(t.zone(0, "hand")) == 3
+    t.turn = 5
+    assert off(a) == "Only in the turn after one of your Pokémon was Knocked Out"
